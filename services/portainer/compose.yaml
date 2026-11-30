@@ -1,0 +1,39 @@
+# Portainer CE 管理介面：經主機共用 Traefik 提供內網 HTTPS，原 9443／8000 照舊；設計見 docs/portainer/README.md
+# 參數在 .env（見 .env.example）；安裝與既有容器轉換見 README.md
+name: portainer
+
+services:
+  portainer:
+    # 釘版本：資料庫隨版本遷移，升級要先備份 portainer_data
+    image: portainer/portainer-ce:2.39.2
+    container_name: portainer
+    networks: [proxy]
+    ports:
+      # 原直連入口（自簽憑證）照舊
+      - 9443:9443
+      # Edge agent tunnel，照原容器保留
+      - 8000:8000
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - data:/data
+    labels:
+      traefik.enable: true
+      # 只限內網：Host 只列內網網域，且以 ClientIP 限私有網段與 NetBird（100.64.0.0/10）
+      traefik.http.routers.portainer-web.rule: Host(`${PORTAINER_DOMAIN:?PORTAINER_DOMAIN 未設定，見 .env.example}`) && (ClientIP(`10.0.0.0/8`) || ClientIP(`172.16.0.0/12`) || ClientIP(`192.168.0.0/16`) || ClientIP(`100.64.0.0/10`))
+      traefik.http.routers.portainer-web.entrypoints: websecure
+      traefik.http.routers.portainer-web.tls: true
+      # 後端走容器內 HTTP 9000，免處理 9443 的自簽憑證
+      traefik.http.services.portainer-web.loadbalancer.server.port: 9000
+    restart: unless-stopped
+
+networks:
+  # 由 traefik project 建立，須先啟動 traefik
+  proxy:
+    name: traefik-proxy
+    external: true
+
+volumes:
+  # 沿用既有 docker run 建立的 volume（設定、帳密都在內）；external 防 compose 改建或 down -v 刪除
+  data:
+    name: portainer_data
+    external: true
