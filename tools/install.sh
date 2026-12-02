@@ -4,9 +4,9 @@
 # 啟動與狀態查詢用 tools/run.sh；兩端皆需 rsync。
 # 連線：一律經 ssh。建議在 ~/.ssh/config 為主機設 Host 別名（HostName／User／IdentityFile），
 #       並以 ssh key 免密碼登入（ssh-keygen ＋ ssh-copy-id），<ssh 主機> 直接填別名，例：
-#         Host minipc-01
+#         Host myhost
 #           HostName 192.168.1.21
-#           User fetuser
+#           User deploy
 #           IdentityFile ~/.ssh/id_ed25519
 set -euo pipefail
 
@@ -22,8 +22,8 @@ usage() {
              未指定時依序找 .env.<主機名>、.env：本機有才同步覆蓋，都沒有就保留主機那份
              不論選到哪個檔，主機上一律存成 ~/<服務>/.env
              要上傳的設定檔須以 INSTALL_HOSTS 列出目標主機名（不是 profile），否則中止；空值時補填本次主機
-例：tools/install.sh vpn-router minipc-01
-    tools/install.sh -p minipc-02 traefik minipc-02
+例：tools/install.sh vpn-router myhost
+    tools/install.sh -p myhost-2 traefik myhost-2
 EOF
   exit 2
 }

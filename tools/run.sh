@@ -4,9 +4,9 @@
 # 服務須先以 tools/install.sh 安裝。
 # 連線：一律經 ssh。建議在 ~/.ssh/config 為主機設 Host 別名（HostName／User／IdentityFile），
 #       並以 ssh key 免密碼登入（ssh-keygen ＋ ssh-copy-id），<ssh 主機> 直接填別名，例：
-#         Host minipc-01
+#         Host myhost
 #           HostName 192.168.1.21
-#           User fetuser
+#           User deploy
 #           IdentityFile ~/.ssh/id_ed25519
 set -euo pipefail
 
@@ -17,8 +17,8 @@ usage() {
   [指令] 省略或 list          列出該服務 compose 定義的容器與狀態（不收 compose 服務）
   up|down|start|stop|restart  對應 docker compose 同名指令；up 一律加 -d 背景執行
   [compose 服務...]           只作用於指定容器；省略時作用於該服務全部容器
-例：tools/run.sh traefik minipc-01
-    tools/run.sh up vpn-router minipc-01 dashboard netbird-server
+例：tools/run.sh traefik myhost
+    tools/run.sh up vpn-router myhost dashboard netbird-server
 EOF
   exit 2
 }

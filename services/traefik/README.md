@@ -8,7 +8,7 @@
 
 | Port | 協定 | 對外 | 用途 |
 |---|---|---|---|
-| 443（`TRAEFIK_PUBLIC_PORT`；主機 443 被佔用時改用其他 port，網址須帶 `:port`；前面另有代理把 443 轉進來時以 `TRAEFIK_URL_PORT` 指定網址的 port） | TCP | ✅ 路由器轉送到 .21 | 所有接入服務與說明頁的 HTTPS |
+| 443（`TRAEFIK_PUBLIC_PORT`；主機 443 被佔用時改用其他 port，網址須帶 `:port`；前面另有代理把 443 轉進來時以 `TRAEFIK_URL_PORT` 指定網址的 port） | TCP | ✅ 路由器轉送到本主機 | 所有接入服務與說明頁的 HTTPS |
 | 80（`TRAEFIK_HTTP_PORT`；留空時只綁 loopback） | TCP | ❌ | 內網 HTTP，不跳轉 HTTPS，接入方須另設 router |
 
 ## 1. Cloudflare DNS（一次性）
@@ -18,7 +18,7 @@
 | 用途 | 類型 | 名稱 | 內容 |
 |---|---|---|---|
 | 對外（`TRAEFIK_BASE_DOMAIN`） | CNAME | `wan`、`*.wan` | `myhost.ddns.net`（DDNS，跟著公網 IP） |
-| 內網（`TRAEFIK_LAN_DOMAIN`） | A | `lan`、`*.lan` | `192.168.1.21` |
+| 內網（`TRAEFIK_LAN_DOMAIN`） | A | `lan`、`*.lan` | 本主機 LAN IP（例：`192.168.1.21`） |
 
 ## 2. Cloudflare API token
 
@@ -26,7 +26,7 @@ Traefik 用它在 Cloudflare 建立憑證驗證用的 TXT 記錄。建立路徑�
 
 - Permissions：`Zone`／`Zone`／`Read`、`Zone`／`DNS`／`Edit`（缺 Read 會 403）
 - Zone Resources：`Include`／`Specific zone`／根網域所在的 zone；設定檔的網域（含 `TRAEFIK_EXTRA_DOMAIN`、`TRAEFIK_LEGACY_*_DOMAIN`）分屬多個 zone 時逐一加入
-- 選填：Client IP Address Filtering 限 .21 公網 IP（IP 變動時 token 失效）
+- 選填：Client IP Address Filtering 限本主機的公網 IP（IP 變動時 token 失效）
 
 token 建立後只顯示一次，第 4 步填入設定檔。
 
@@ -39,10 +39,10 @@ token 建立後只顯示一次，第 4 步填入設定檔。
 在本機以範本建立該主機的設定檔 `.env.<主機名>`（不進版控），填入 `ACME_EMAIL`、`CF_DNS_API_TOKEN` 與根網域（只支援內網的主機，對外網域留空），各變數說明見 `.env.example`；再於 repo 根目錄用 `tools/install.sh` 把本目錄同步到主機 `~/traefik/`，設定檔一併存成主機的 `.env`（只同步、不啟動；選檔順序與 `-p <profile>` 見 `tools/install.sh -h`）：
 
 ```bash
-# 本機以範本建立 minipc-01 的設定檔並填值（不進版控）
-cp services/traefik/.env.example services/traefik/.env.minipc-01 && vi services/traefik/.env.minipc-01
+# 本機以範本建立主機 myhost 的設定檔並填值（不進版控）
+cp services/traefik/.env.example services/traefik/.env.myhost && vi services/traefik/.env.myhost
 # 同步部署檔到主機 ~/traefik/，設定檔存成主機的 .env（只同步、不啟動）
-tools/install.sh traefik minipc-01
+tools/install.sh traefik myhost
 ```
 
 ## 5. 啟動
@@ -50,7 +50,7 @@ tools/install.sh traefik minipc-01
 本服務須先於所有接入方啟動（由它建立共用網路 `traefik-proxy`）。回到 repo 根目錄啟動全部容器（traefik 與說明頁 guide）：
 
 ```bash
-tools/run.sh up traefik minipc-01
+tools/run.sh up traefik myhost
 ```
 
 ## 6. 驗證憑證
@@ -59,7 +59,7 @@ tools/run.sh up traefik minipc-01
 
 ## 常用操作
 
-啟停與狀態用 `tools/run.sh [up|down|start|stop|restart|list] <服務> minipc-01`（省略指令即列狀態）；其餘在主機 `~/traefik/` 執行：
+啟停與狀態用 `tools/run.sh [up|down|start|stop|restart|list] <服務> myhost`（省略指令即列狀態）；其餘在主機 `~/traefik/` 執行：
 
 | 目的 | 指令 |
 |---|---|

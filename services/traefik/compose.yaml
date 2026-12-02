@@ -3,7 +3,7 @@
 name: traefik
 
 services:
-  # 對外入口：主機 80/443 已被 nginx 佔用，對外改用 TRAEFIK_PUBLIC_PORT；憑證走 Cloudflare DNS-01
+  # 對外入口：主機 port 由 TRAEFIK_PUBLIC_PORT 設定，避開既有服務佔用的 443；憑證走 Cloudflare DNS-01
   traefik:
     image: traefik:v3.7.14
     container_name: traefik
@@ -32,7 +32,7 @@ services:
       - --certificatesresolvers.le.acme.email=${ACME_EMAIL:?ACME_EMAIL 未設定，見 .env.example}
       - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.le.acme.dnschallenge.provider=cloudflare
-      # 驗證 TXT 生效改查公共 DNS，不受主機（含 ppp0 推送）解析器影響
+      # 驗證 TXT 生效改查公共 DNS，不受主機（含 VPN 推送）解析器影響
       - --certificatesresolvers.le.acme.dnschallenge.resolvers=1.1.1.1:53,8.8.8.8:53
     configs:
       - source: tls
