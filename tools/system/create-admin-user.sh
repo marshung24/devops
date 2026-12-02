@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 建立與 fetuser 同權限（sudo＋docker 等附加群組）的帳號，並可選擇放入 ssh 公鑰。
+# 建立具管理權限（sudo＋docker 等附加群組）的帳號，並可選擇放入 ssh 公鑰。
 # 在目標主機上以有 sudo 的帳號執行：
 #   sudo bash create-admin-user.sh [-k '<ssh 公鑰內容>'] [-p '<密碼雜湊>'] <帳號>
 # 密碼（sudo 時要用）：給 -p 則直接套用雜湊（產生：openssl passwd -6），帳號已存在也會覆寫；
@@ -36,7 +36,7 @@ fi
 # 密碼雜湊：有給才套用
 [[ -z $hash ]] || echo "$user:$hash" | chpasswd -e
 
-# 附加群組：對齊 fetuser，主機上沒有的群組略過
+# 附加群組：主機上沒有的群組略過
 for g in ${groups//,/ }; do
   if getent group "$g" >/dev/null; then usermod -aG "$g" "$user"; else echo "略過不存在的群組：$g"; fi
 done

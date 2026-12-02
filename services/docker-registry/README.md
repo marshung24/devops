@@ -14,12 +14,12 @@
 在本機以範本建立該主機的設定檔 `.env.<主機名>`（不進版控），填 `REGISTRY_DOMAIN`、`REGISTRY_PUBLIC_PORT`、`REGISTRY_DATA_DIR`，要擋寫入再填 `REGISTRY_AUTH_USERS`；再於 repo 根目錄同步到主機 `~/docker-registry/`（設定檔一併存成主機的 `.env`，只同步、不啟動），最後啟動：
 
 ```bash
-# 本機以範本建立 minipc-01 的設定檔並填值（不進版控）
-cp services/docker-registry/.env.example services/docker-registry/.env.minipc-01 && vi services/docker-registry/.env.minipc-01
+# 本機以範本建立主機 myhost 的設定檔並填值（不進版控）
+cp services/docker-registry/.env.example services/docker-registry/.env.myhost && vi services/docker-registry/.env.myhost
 # 同步部署檔到主機 ~/docker-registry/，設定檔存成主機的 .env（只同步、不啟動）
-tools/install.sh docker-registry minipc-01
+tools/install.sh docker-registry myhost
 # 在主機啟動 registry 與說明頁（首次會建置說明頁、建立資料目錄）
-tools/run.sh up docker-registry minipc-01
+tools/run.sh up docker-registry myhost
 ```
 
 主機已有舊版說明頁 image 時（如重裝），`tools/run.sh up` 會沿用舊 image 而不重建，改在主機 `~/docker-registry/` 執行 `docker compose up -d --build`。改設定時一樣改本機檔再跑 `tools/install.sh`，套用見〈常用操作〉。
@@ -28,7 +28,7 @@ tools/run.sh up docker-registry minipc-01
 
 ## 常用操作
 
-在主機 `~/docker-registry/` 執行；啟停與狀態用 `tools/run.sh [up|down|start|stop|restart|list] docker-registry minipc-01`。
+在主機 `~/docker-registry/` 執行；啟停與狀態用 `tools/run.sh [up|down|start|stop|restart|list] docker-registry myhost`。
 
 | 目的 | 指令 |
 |---|---|

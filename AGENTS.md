@@ -22,8 +22,8 @@
 - 🚫 未經本次對話授權，不得 push、開或合 PR、推 tag、執行〈需授權的命令〉。改寫已推送的分支只能用 `--force-with-lease`。
 - 🚫 不得手改〈產生物〉：改來源、再生、與來源同一個 commit。
 - 🚫 不得提交憑證、token、私鑰或個資。實際網域、IP、port 只在主機 `.env`；git 中一律用 `.env.example` 的值與 `wan.example.com`／`lan.example.com`、預設 443 不帶 port。改 `USAGE.md` 示例值時同步檢查對應 `guide/Dockerfile` 的代換規則。
-- 🚫 不得影響主機既有服務：不接手主機 nginx 的 80/443/8543/8090，不動轉送主機既有連線（如 ppp0）與業務容器；邊界見各 `docs/<主題>/README.md`〈目標〉。
-- 本 repo 部署的是 minipc-01 上的 `traefik`（網路 `traefik-proxy`、`TRAEFIK_BASE_DOMAIN`／`TRAEFIK_LAN_DOMAIN`），接入契約見 `services/traefik/USAGE.md`；與 agent 執行環境的 Traefik（`docker-workspace_proxy`、`BASE_DOMAIN`）無關，🚫 不混用。
+- 🚫 不得影響主機既有服務：不接手主機既有服務佔用的 port（如主機 nginx 的 80/443），不動主機既有連線（如公司 VPN）與業務容器；邊界見各 `docs/<主題>/README.md`〈目標〉。
+- 本 repo 部署的是目標主機上的 `traefik`（網路 `traefik-proxy`、`TRAEFIK_BASE_DOMAIN`／`TRAEFIK_LAN_DOMAIN`），接入契約見 `services/traefik/USAGE.md`；與 agent 執行環境的 Traefik（`docker-workspace_proxy`、`BASE_DOMAIN`）無關，🚫 不混用。
 - Commit 用 Conventional Commits `type(scope): 中文摘要`（feat／fix／docs／refactor／test／chore），scope 用服務或主題名（例：`vpn-router`、`tools`），依變更目的拆，只含本案內容；🚫 不寫 AI 署名或 `Co-Authored-By`。
 - 發現 repo 的 README 或其指向文件不符漸進式披露（指路只丟路徑沒說何時該讀、細節塞在第一層、同一命題在多份文件各寫一份）時，**向使用者提出建議**；🚫 不自行改寫，那超出任務範圍。
 - 任何時點改了東西，重跑受影響的檢查。

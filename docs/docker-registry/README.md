@@ -17,7 +17,7 @@
 | 入口 | **主機共用 Traefik**（`traefik-proxy`、`tls=true`），沿用萬用字元憑證，不 publish port | 直接 publish 主機 port：繞過 TLS 與來源限制，使用端要設 `insecure-registries` |
 | 網域 | **`REGISTRY_DOMAIN`，用內網根網域下一層** | 對外網域：外網不需使用 |
 | 說明頁 | **自製說明頁（nginx＋單頁 HTML），與 registry 同網域**：Traefik 依路徑分流，`/v2` 直達 registry、其餘給說明頁；頁面渲染 `USAGE.md`（用途限制、命令列工具、安全須知），並在瀏覽器以同網域 `/v2` API 列出 image、tag、大小、建立時間，可逐 tag 刪除；多平台每個 tag 只列一個平台，優先 `linux/amd64` | joxit/docker-registry-ui：放不進用途與安全須知、示例無法代入網域與 port；另取網域：多一個名稱要記 |
-| 存取控制 | **規則內以 `ClientIP` 限私有網段與 NetBird（100.64.0.0/10）**，與 Traefik 說明頁同一組網段 | 只寫內網名稱：hostname 不是安全邊界，minipc-01 外網帶 Host 即可寫入 |
+| 存取控制 | **規則內以 `ClientIP` 限私有網段與 NetBird（100.64.0.0/10）**，與 Traefik 說明頁同一組網段 | 只寫內網名稱：hostname 不是安全邊界，從外網入口帶 Host 即可寫入 |
 | 寫入認證 | **選用：`.env` 設 `REGISTRY_AUTH_USERS` 時寫入（GET／HEAD 以外的方法）與探測端點 `GET /v2/` 需 Basic 認證，未設時不擋**；以 registry 容器自身的 label 拆 router：讀取 router 只收 `/v2/` 以外的 GET／HEAD、不掛 middleware，其餘走掛 basicAuth 的 router，🚫 不改 Traefik 設定與容器 | registry 內建 htpasswd：只能全站認證，pull 與說明頁清單也要登入；Traefik `usersFile`：帳密檔要放進 Traefik 容器；自建 nginx 代理：多一層轉送與大檔設定 |
 | 儲存 | **主機目錄 bind mount，路徑由 `.env` 的 `REGISTRY_DATA_DIR` 指定**，放容量足夠的資料碟、服務目錄外：路徑看得到，查用量、備份、搬移方便 | named volume：位置由 Docker 決定，查用量與搬移不便；服務目錄內：`tools/install.sh` 同步時刪除主機多餘檔案，會刪掉資料 |
 | 清理 | **開放 DELETE API，使用者自行刪 tag（設了寫入認證時須帶帳密）；維運者在主機停 registry 跑 GC（`--delete-untagged`）釋放空間**；必要時整庫重置 | 關閉 DELETE、只整庫重置：無法只清舊 image，空間只增不減 |
@@ -35,7 +35,7 @@
 
 | 風險 | 後果與對策 |
 |---|---|
-| 未設寫入認證 | LAN／NetBird 內任何人可 push、覆寫、刪除 tag，誤刪無法復原。開發測試已接受，image 皆可重建；需要時設 `REGISTRY_AUTH_USERS` |
+| 未設寫入認證 | LAN／NetBird 內任何人可 push、覆寫、刪除 tag，誤刪無法復原。適用於 image 皆可重建的開發測試環境；需要時設 `REGISTRY_AUTH_USERS` |
 | 設了寫入認證 | 只擋經 Traefik 的寫入；共用帳密無法追查是誰推、誰刪，帳密外流即失效，更換需改 `.env` 並重建 registry 容器。讀取除 docker 傳統 image store（docker 28 以前、或未改用 containerd image store 者）外不需認證，🚫 不推含密鑰的 image |
 | 繞過入口 | 接 `traefik-proxy` 的容器可直連後端，繞過來源限制與寫入認證 |
 | 磁碟用量 | 無容量上限，持續 push 不清理會佔滿 `REGISTRY_DATA_DIR` 所在磁碟，同碟若有 Docker 資料目錄或其他服務會一併受影響；定期看容量、跑 GC，必要時整庫重置 |

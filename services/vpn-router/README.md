@@ -2,7 +2,7 @@
 
 > 何時讀：要部署、調整參數、設 Dashboard、建使用者帳號或排查本服務時。要知道目標、選案理由、路由與權限契約、上線驗收與風險，讀 [docs/vpn-router/README.md](../../docs/vpn-router/README.md)。使用者端的申請與連線方式見 [USAGE.md](USAGE.md)（即使用者說明頁）。
 
-本服務部署在 LAN 內一台**轉送主機**上，讓 LAN（經 DHCP）與遠端（經 NetBird）前往目標網段的流量經它轉送。下文的主機名、IP 與網段皆以 minipc-01（192.168.1.21）、目標網段 10.10.0.0/16、LAN 192.168.1.0/24 為例。
+本服務部署在 LAN 內一台**轉送主機**上，讓 LAN（經 DHCP）與遠端（經 NetBird）前往目標網段的流量經它轉送。下文的 IP 與網段皆以 `.env.example` 的值為例：轉送主機 192.168.1.21、目標網段 10.10.0.0/16、LAN 192.168.1.0/24。
 
 ## 依賴
 
@@ -37,7 +37,7 @@
 
 ## 使用方式
 
-本目錄已備齊所有部署檔（`compose.yaml`、`dnsmasq/`、`guide/`、`USAGE.md`、`assets/`、`.env.example`），安裝只需同步到主機、填 `.env`、依序啟動，不必改檔。`tools/` 指令在 repo 根目錄執行，`<主機>` 填 ssh 主機名（例：minipc-01）；`docker compose` 指令在主機 `~/vpn-router/` 執行。
+本目錄已備齊所有部署檔（`compose.yaml`、`dnsmasq/`、`guide/`、`USAGE.md`、`assets/`、`.env.example`），安裝只需同步到主機、填 `.env`、依序啟動，不必改檔。`tools/` 指令在 repo 根目錄執行，`<主機>` 填 ssh 主機名（例：myhost）；`docker compose` 指令在主機 `~/vpn-router/` 執行。
 
 ### 1. 前置
 
@@ -64,7 +64,7 @@ cd ~/vpn-router && cp .env.example .env && vi .env
 |---|---|
 | `HOST_LAN_IP` | 轉送主機的 LAN IP：分流路由下一跳、routing peer 連控制面的位址（例：192.168.1.21） |
 | `DHCP_INTERFACE` | DHCP 服務的 LAN 介面（例：enp2s0） |
-| `DHCP_POOL_START`／`DHCP_POOL_END` | 位址池，不可涵蓋閘道與固定 IP 的主機（例：本案避開 .1、.21–.26） |
+| `DHCP_POOL_START`／`DHCP_POOL_END` | 位址池，不可涵蓋閘道與固定 IP 的主機（例：避開閘道 .1 與固定 IP 的主機） |
 | `DHCP_LEASE_TIME` | 租期 |
 | `DHCP_GATEWAY` | 預設閘道（原路由器） |
 | `DHCP_DNS` | DNS，逗號分隔 |
@@ -152,7 +152,7 @@ tools/run.sh up vpn-router <主機> netbird
 | 邀請連結過期或遺失 | Users 頁按 **Show Invites** 列出邀請，重新發送或刪除後重建 |
 | 使用者沒有網段權限 | 確認其裝置在 `Remote-Users` 群組：Users 列表的 Groups 欄（自動指派給之後新增的裝置），或 Peers → 該裝置的群組 |
 | 使用者離職或停用 | Users 刪除該使用者，並到 Peers 刪除其裝置 |
-| 登入有效期限 | Settings → Authentication 調整（例：本案設為 1 小時） |
+| 登入有效期限 | Settings → Authentication 調整（例：1 小時） |
 
 ### 7. 啟動使用者說明頁
 

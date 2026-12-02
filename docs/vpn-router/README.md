@@ -1,6 +1,6 @@
 # 分流路由方案（DHCP＋自架 NetBird）
 
-> 狀態：已上線（舉例環境：minipc-01，含控制面、routing peer、使用者說明頁與 DHCP）。
+> 狀態：已上線（含控制面、routing peer、使用者說明頁與 DHCP）。
 > 何時讀：要在一台 LAN 主機上建立、維運或回復本分流時；要知道為何這樣設計、路由與權限契約、上線驗收與風險。部署步驟讀 `services/vpn-router/README.md`。
 
 ## 1. 目標
@@ -14,17 +14,17 @@ LAN 筆電 ──DHCP Option 121──→ 轉送主機 ──→ 專線 ──�
 其他流量：LAN 走原閘道、遠端走當地網路
 ```
 
-舉例：本案路由器（192.168.1.1）的 VPN 與靜態路由故障，轉送主機為 minipc-01（192.168.1.21），目標網段 10.10.0.0/16 經 4G dongle，LAN 為 192.168.1.0/24。
+舉例（值同 `services/vpn-router/.env.example`）：路由器 192.168.1.1 的 VPN 與靜態路由無法使用，轉送主機為 192.168.1.21，目標網段 10.10.0.0/16 經 4G dongle，LAN 為 192.168.1.0/24。
 
-🚫 不得影響轉送主機上既有的連線與服務（例：ppp0 公司 VPN、主機 nginx 與業務容器）。
+🚫 不得影響轉送主機上既有的連線與服務（例：公司 VPN、主機 nginx 與業務容器）。
 
 ## 2. 前提
 
 轉送主機須先具備下列條件，本方案不負責建立：
 
-- **往目標網段的路由與轉送**：`ip_forward=1`、FORWARD 放行 LAN ↔ 目標網段、往目標網段 MASQUERADE，且重開機後仍在。舉例：本案 dongle 介面 `enxd23ab9ed64c4`（192.168.0.21/24），`10.10.0.0/16 via 192.168.0.1` 由 root cron 每分鐘維護，iptables 規則持久化於 `/etc/iptables/rules.v4`。
-- **對外入口**：對外防火牆（或路由器）能把 HTTPS port 轉送到轉送主機；建議一併轉送 WireGuard 51820/udp，P2P 較易建立。主機 443 已被佔用時改用其他 port；舉例：本案主機 nginx 佔用 80/443，入口改用 8443，防火牆外部 443、8443 都轉到主機 8443，外網網址可不帶 port。
-- **NAT loopback**：不支援時，LAN 內連不到對外網域；支援時 LAN 內連得到，但轉送主機看到的來源是防火牆公網 IP。舉例：本案原路由器不支援，現行防火牆支援，見 §4〈本機回連〉。
+- **往目標網段的路由與轉送**：`ip_forward=1`、FORWARD 放行 LAN ↔ 目標網段、往目標網段 MASQUERADE，且重開機後仍在。舉例：`<目標網段> via <專線閘道> dev <專線介面>` 由 root cron 定期維護，iptables 規則持久化於 `/etc/iptables/rules.v4`。
+- **對外入口**：對外防火牆（或路由器）能把 HTTPS port 轉送到轉送主機；建議一併轉送 WireGuard 51820/udp，P2P 較易建立。主機 443 已被佔用時改用其他 port；舉例：主機 nginx 佔用 80/443 時入口改用 8443，防火牆外部 443 轉到主機 8443，外網網址可不帶 port。
+- **NAT loopback**：不支援時，LAN 內連不到對外網域；支援時 LAN 內連得到，但轉送主機看到的來源是防火牆公網 IP。見 §4〈本機回連〉。
 
 ⇒ 本方案只補兩件事：讓用戶端把目標網段送到轉送主機，以及遠端可註冊的 NetBird 控制面。
 
@@ -62,11 +62,11 @@ LAN 筆電 ──DHCP Option 121──→ 轉送主機 ──→ 專線 ──�
 - **TLS**：由共用反向代理簽發。
 - **帳號**：內建 IdP 本地帳號。owner 在 Dashboard 以 Add User 建立帳號，方式有兩種：直接建立（系統產生密碼，只顯示一次）或邀請連結（使用者自設密碼，連結有期限）；建立時自動加入群組 `Remote-Users`。建議用邀請連結，密碼不經管理者。
 - **網路**：dashboard、netbird-server 接入反向代理的共用網路；只有 routing peer 用 host network。
-- **本機回連**：routing peer 以 `extra_hosts` 把 `NB_DOMAIN` 指向 `NB_LOOPBACK_IP`（預設轉送主機 LAN IP），直連不繞防火牆，不受 NAT loopback 有無影響。主機上的 `NB_PUBLIC_PORT` 不是反向代理時（例：minipc-01 的 443 是主機 nginx），改指向反向代理的固定 IP，連其容器內的 443（此時 `NB_PUBLIC_PORT` 須為 443）。LAN 內筆電能否連控制面取決於 NAT loopback：不支援時 NetBird 只供 LAN 外使用；支援時可連，但來源 IP 為防火牆公網 IP。
+- **本機回連**：routing peer 以 `extra_hosts` 把 `NB_DOMAIN` 指向 `NB_LOOPBACK_IP`（預設轉送主機 LAN IP），直連不繞防火牆，不受 NAT loopback 有無影響。主機上的 `NB_PUBLIC_PORT` 不是反向代理時（例：主機 443 是 nginx），改指向反向代理的固定 IP，連其容器內的 443（此時 `NB_PUBLIC_PORT` 須為 443）。LAN 內筆電能否連控制面取決於 NAT loopback：不支援時 NetBird 只供 LAN 外使用；支援時可連，但來源 IP 為防火牆公網 IP。
 
 ### NetBird 路由與權限
 
-- **發布網段**：在 Dashboard 設定，不在 `.env`；只發布目標網段與 LAN（例：本案 `10.10.0.0/16` 與 `192.168.1.0/24`），其餘走當地網路；🚫 不開 exit node、不發布其他網段。
+- **發布網段**：在 Dashboard 設定，不在 `.env`；只發布目標網段與 LAN（例：`10.10.0.0/16` 與 `192.168.1.0/24`），其餘走當地網路；🚫 不開 exit node、不發布其他網段。
 - **routing peer**：只有轉送主機，**開 masquerade**（目的端沒有回 NetBird 網段的路由，回程靠它）。
 - **權限**：只允許群組 `Remote-Users`，不保留預設全互通 policy。遠端連轉送主機上容器的 mapping port 用 `<HOST_LAN_IP>:<port>`。
 
@@ -74,7 +74,7 @@ LAN 筆電 ──DHCP Option 121──→ 轉送主機 ──→ 專線 ──�
 
 - **對象**：一般使用者（非管理者）；內容為 LAN 內 DHCP 資訊與分流確認、LAN 外帳號申請與 NetBird 安裝登入。
 - **內容與網址**：內容為 `services/vpn-router/USAGE.md`，git 中以 `.env.example` 的值與 `wan.example.com` 為通用示例，建置時代入 `.env` 實際值；網址 `VPN_GUIDE_DOMAIN`（`vpn.<LAN 網域>`）；換 LAN 網域的並行期，舊網址填 `VPN_GUIDE_LEGACY_DOMAIN` 照常可開，並行結束清空（並行規則見 `docs/traefik/README.md`〈設定〉）。
-- **限制來源**：本服務自有 `ipAllowList`，來源清單 `VPN_GUIDE_ALLOW` 由 `.env` 設定（例：本案 LAN 192.168.1.0/24、NetBird 100.64.0.0/10、舊路由器 VPN 10.8.0.0/24）；經反向代理只用其路由與 TLS，不依賴其內部元件。
+- **限制來源**：本服務自有 `ipAllowList`，來源清單 `VPN_GUIDE_ALLOW` 由 `.env` 設定（例：LAN 192.168.1.0/24、NetBird 100.64.0.0/10、其他內部 VPN 網段）；經反向代理只用其路由與 TLS，不依賴其內部元件。
 
 ### 部署檔
 
@@ -85,7 +85,7 @@ LAN 筆電 ──DHCP Option 121──→ 轉送主機 ──→ 專線 ──�
 **上線**（使用方式指 `services/vpn-router/README.md`；先備份 `ip route`／`iptables-save`，並記錄轉送主機既有連線與服務的狀況當基線）：
 
 1. **控制面**（使用方式步驟 1–3）：用外網（例：手機 4G）開 `https://<NB_DOMAIN>`，能完成 `/setup` 並登入。
-2. **routing peer、路由與帳號**（使用方式步驟 4–6）：用外網筆電登入後，連得到目標網段與 LAN 主機（例：本案 10.10.10.215 與 192.168.1.1），並測轉送主機上容器的 mapping port；routing peer 上看該 peer 為 `Connection type: P2P`（Relayed 表示 P2P 未建立，見 §4〈STUN〉）。
+2. **routing peer、路由與帳號**（使用方式步驟 4–6）：用外網筆電登入後，連得到目標網段與 LAN 主機（例：目標網段內與 LAN 內各一台可測主機），並測轉送主機上容器的 mapping port；routing peer 上看該 peer 為 `Connection type: P2P`（Relayed 表示 P2P 未建立，見 §4〈STUN〉）。
 3. **使用者說明頁**（使用方式步驟 7）：LAN 與 NetBird 遠端可開 `https://<VPN_GUIDE_DOMAIN>`，內容為實際值；外網回 403。
 4. **DHCP**（使用方式步驟 8）：LAN 筆電重連，確認路由表有 `<目標網段> via <HOST_LAN_IP>` 與 `default via <DHCP_GATEWAY>`。
 5. 比對基線，並另約時段重開轉送主機驗證自動恢復。
@@ -95,7 +95,7 @@ LAN 筆電 ──DHCP Option 121──→ 轉送主機 ──→ 專線 ──�
 | 風險 | 後果與對策 |
 |---|---|
 | 端點不支援 121 | 目標網段不通；步驟 4 逐台確認，不支援者改用 NetBird 或改以轉送主機當閘道 |
-| 遠端當地網段與 LAN 相同 | 連不到 LAN 或當地 LAN 中斷（依 OS 而定）；該使用者改當地網段。舉例：本案發布整段 192.168.1.0/24，已接受此風險 |
+| 遠端當地網段與 LAN 相同 | 連不到 LAN 或當地 LAN 中斷（依 OS 而定）；該使用者改當地網段；發布整段 LAN 時部署前須接受此風險 |
 | 雙 DHCP 同時應答 | IP 衝突；嚴守步驟 4 先關路由器 DHCP |
 | 公共 STUN 無法使用 | 新連線無法打 P2P、改走 Relay（較慢但可用）；列兩家互為備援 |
 | 轉送主機停機 | 遠端與 LAN 都無法到目標網段、拿不到新租約；依回復程序處理 |
@@ -103,7 +103,7 @@ LAN 筆電 ──DHCP Option 121──→ 轉送主機 ──→ 專線 ──�
 
 **回復**：DHCP：停 dhcp → 開回路由器 DHCP → 用戶端重連。NetBird：`docker compose stop netbird`，控制面可留著。主機路由、NAT 與既有服務未改動，不需回復。
 
-## 6. 待拍板（本案）
+## 6. 部署前確認
 
 - 權限：目標網段與 LAN 全開，或只開特定服務。
 - DHCP：保留位址（位址池、DNS 已定於 `.env`）。

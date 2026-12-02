@@ -17,7 +17,7 @@
 | 版本 | **釘住版本（compose 的 image tag），與轉換前容器同版** | `latest`：重建時可能拉到新版並遷移資料庫，Portainer 不支援降版 |
 | 後端 | **Traefik 轉容器內 HTTP 9000** | 轉 9443：自簽憑證須另設 `insecureSkipVerify` 的 serversTransport |
 | 存取控制 | **Host 只列內網網域，並以 `ClientIP` 限私有網段與 NetBird（100.64.0.0/10）**，與 docker-registry 同一組網段 | 只寫內網名稱：hostname 不是安全邊界；Portainer 可操控整台 docker |
-| 原入口 | **9443、8000 照舊 publish** | 拿掉：使用者要求保留 9443；8000 是 Edge agent 通道，未確認無人使用 |
+| 原入口 | **9443、8000 照舊 publish** | 拿掉：既有使用者以 9443 直連；8000 是 Edge agent 通道，未確認無人使用 |
 
 ## 3. 風險與回復
 
