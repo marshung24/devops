@@ -8,6 +8,7 @@ Portainer CE 經主機共用 Traefik 提供 `https://<PORTAINER_DOMAIN>`（只�
 
 - 本主機的 traefik 已啟動（建立網路 `traefik-proxy`、提供 `*.<TRAEFIK_LAN_DOMAIN>` 憑證），見 [services/traefik/README.md](../traefik/README.md)。
 - 主機已有 volume `portainer_data`（`docker volume inspect portainer_data`）；全新安裝先 `docker volume create portainer_data`。
+- 既有 Portainer 未啟用 Settings 的「Force HTTPS only」：Traefik 轉送到 HTTP 9000，啟用時該設定存在 volume，轉換後內網網址回 502（9443 不受影響）。
 
 ## 安裝與轉換
 
@@ -21,6 +22,9 @@ tools/install.sh portainer <ssh 主機>
 主機上既有容器由 `docker run` 建立、同名 `portainer`，要先移除才能由 compose 接手；資料在 volume，不受影響。在主機 `~/portainer/` 執行：
 
 ```bash
+# 核對版本：須與 compose.yaml 的 image tag 相同，不符即中止（舊於 tag 先依 Portainer 升級程序升到同版；新於 tag 改 compose 的 tag）
+# 顯示 latest 等浮動 tag 時，改看 Web 介面左下角的版本號
+docker inspect portainer --format '{{.Config.Image}}'
 # 備份 volume（設定與帳密）；還原：停容器後把 tar 解回 volume
 docker run --rm -v portainer_data:/data -v "$PWD":/backup alpine tar czf /backup/portainer_data-$(date +%F).tgz -C /data .
 # 停用並移除舊容器（不加 -v，volume 保留），由 compose 重建
