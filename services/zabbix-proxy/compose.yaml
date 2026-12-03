@@ -1,0 +1,66 @@
+# Zabbix 受管端：passive proxy（本地 SQLite 暫存）＋agent2，每台受管主機一份；設計見 docs/zabbix/README.md
+# 參數在 .env（見 .env.example）；安裝、PSK、自定義項目與排障見 README.md
+name: zabbix-proxy
+
+services:
+  proxy:
+    build: proxy
+    image: zabbix-proxy-odbc:local
+    container_name: zabbix-proxy
+    # 主機網路：中央直接連主機的 proxy port；HTTP 項目可連本機服務；取 agent2 走 127.0.0.1
+    network_mode: host
+    environment:
+      ZBX_PROXYMODE: 1
+      ZBX_HOSTNAME: ${ZBX_HOSTNAME:?ZBX_HOSTNAME 未設定，見 .env.example}
+      # passive 模式下為允許連入的中央位址清單
+      ZBX_SERVER_HOST: ${ZBX_SERVER_HOST:?ZBX_SERVER_HOST 未設定，見 .env.example}
+      ZBX_LISTENPORT: ${ZBX_LISTENPORT:-10051}
+      ZBX_TLSACCEPT: psk
+      ZBX_TLSPSKIDENTITY: ${ZBX_TLSPSKIDENTITY:?ZBX_TLSPSKIDENTITY 未設定，見 .env.example}
+      ZBX_TLSPSK: ${ZBX_TLSPSK:?ZBX_TLSPSK 未設定，見 .env.example}
+      # 中央連不到時本地保存的小時數（上限 720）；緩衝模式維持預設 disk，重啟不遺失
+      ZBX_PROXYOFFLINEBUFFER: ${ZBX_PROXYOFFLINEBUFFER:-168}
+      ZBX_STARTODBCPOLLERS: 1
+    volumes:
+      # SQLite 檔名依 ZBX_HOSTNAME；改名會換新檔
+      - db_data:/var/lib/zabbix/db_data
+    cpus: 0.5
+    mem_limit: 256m
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+  agent2:
+    build: agent2
+    image: zabbix-agent2-python:local
+    container_name: zabbix-agent2
+    # 借主機的網路、行程與主機名空間，OS 指標才是主機視角；不用 privileged、不掛 docker socket
+    network_mode: host
+    pid: host
+    uts: host
+    environment:
+      ZBX_HOSTNAME: ${ZBX_HOSTNAME}
+      # 只讓本機 proxy 取值；迴環不加密、不做 active check
+      ZBX_SERVER_HOST: 127.0.0.1
+      ZBX_LISTENIP: 127.0.0.1
+      ZBX_LISTENPORT: 10050
+      ZBX_ACTIVE_ALLOW: "false"
+      ZBX_UNSAFEUSERPARAMETERS: 0
+      # 主機發行版名稱：官方範本沒有，容器內的 os-release 是 Alpine；供自訂範本的 host.os.release 項目
+      ZBX_USERPARAMETER_0: host.os.release,sed -n 's/^PRETTY_NAME=//p' /hostfs/etc/os-release | tr -d '"'
+    volumes:
+      # 主機根目錄唯讀；檔案系統項目以 /hostfs 開頭
+      - /:/hostfs:ro
+      # 主機專屬的 UserParameter 與腳本，放在同步目錄外，避免 install.sh 同步時被刪
+      - ${ZBX_LOCAL_DIR:-../zabbix-proxy-local}:/etc/zabbix/zabbix_agentd.d:ro
+    cpus: 0.5
+    mem_limit: 256m
+    logging: *logging
+    restart: unless-stopped
+
+volumes:
+  # 尚未被中央取走的資料；docker compose down -v 會刪除
+  db_data:
