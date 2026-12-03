@@ -1,0 +1,92 @@
+# Zabbix 中央：PostgreSQL＋Server＋網頁，網頁經主機共用 Traefik 提供內網 HTTPS；設計見 docs/zabbix/README.md
+# 參數在 .env（見 .env.example）；安裝、首次設定與排障見 README.md
+name: zabbix-server
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: zabbix-postgres
+    networks: [backend]
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 未設定，見 .env.example}
+      POSTGRES_DB: zabbix
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U zabbix -d zabbix]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    cpus: 1
+    mem_limit: 1g
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+  server:
+    # 釘版本：資料庫結構隨版本升級，升級前先備份 volume db
+    image: zabbix/zabbix-server-pgsql:alpine-8.0.0
+    container_name: zabbix-server
+    networks: [backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_SERVER_HOST: postgres
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: zabbix
+      # passive proxy 的取資料與下發設定週期（秒），全部 proxy 共用；預設 1／10 秒會讓連線接近每秒一次
+      ZBX_PROXYDATAFREQUENCY: ${ZBX_PROXYDATAFREQUENCY:-60}
+      ZBX_PROXYCONFIGFREQUENCY: ${ZBX_PROXYCONFIGFREQUENCY:-300}
+      ZBX_STARTPROXYPOLLERS: ${ZBX_STARTPROXYPOLLERS:-1}
+    # Server 只主動連出到各 proxy 與寄信伺服器，不 publish port
+    cpus: 1
+    mem_limit: 1g
+    logging: *logging
+    restart: unless-stopped
+
+  web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-8.0.0
+    container_name: zabbix-web
+    networks: [backend, proxy]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_SERVER_HOST: postgres
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: zabbix
+      ZBX_SERVER_HOST: server
+      PHP_TZ: ${PHP_TZ:-Asia/Taipei}
+      ZBX_SERVER_NAME: Zabbix
+    labels:
+      traefik.enable: true
+      # 只限內網：Host 只列內網網域，且以 ClientIP 限私有網段與 NetBird（100.64.0.0/10）；登入由 Zabbix 帳號負責
+      traefik.http.routers.zabbix-server-web.rule: Host(`${ZABBIX_DOMAIN:?ZABBIX_DOMAIN 未設定，見 .env.example}`) && (ClientIP(`10.0.0.0/8`) || ClientIP(`172.16.0.0/12`) || ClientIP(`192.168.0.0/16`) || ClientIP(`100.64.0.0/10`))
+      traefik.http.routers.zabbix-server-web.entrypoints: websecure
+      traefik.http.routers.zabbix-server-web.tls: true
+      traefik.http.services.zabbix-server-web.loadbalancer.server.port: 8080
+      # 同時接 backend 與 traefik-proxy，指定 traefik 走哪個網路
+      traefik.docker.network: traefik-proxy
+    cpus: 0.5
+    mem_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+
+networks:
+  # 三個容器互連；Server 經此網路的 NAT 連出到受管主機的 proxy
+  backend:
+  # 由 traefik project 建立，須先啟動 traefik
+  proxy:
+    name: traefik-proxy
+    external: true
+
+volumes:
+  # 監控設定、歷史資料、事故與帳號都在這裡；docker compose down -v 會刪除
+  db:
