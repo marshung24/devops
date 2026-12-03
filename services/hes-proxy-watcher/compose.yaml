@@ -1,0 +1,62 @@
+# HES proxy 監視：定期檢查 NiFi、後端、前端與登入，留紀錄、提供狀態網頁、故障與恢復寄信；設計見 docs/hes-proxy-watcher/README.md
+# 參數在 .env（見 .env.example）；安裝與排障見 README.md
+name: hes-proxy-watcher
+
+services:
+  watcher:
+    build: .
+    image: hes-proxy-watcher:local
+    container_name: hes-proxy-watcher
+    networks: [proxy]
+    # 只傳程式用得到的變數；必填檢查由程式啟動時做，缺漏即退出並印出變數名
+    environment:
+      HES_TARGET_HOST: ${HES_TARGET_HOST:-}
+      NIFI_API: ${NIFI_API:-}
+      NIFI_PG_ID: ${NIFI_PG_ID:-}
+      NIFI_MAX_STOPPED: ${NIFI_MAX_STOPPED:-}
+      NIFI_MAX_INVALID: ${NIFI_MAX_INVALID:-}
+      NIFI_CONTENT_MAX_PCT: ${NIFI_CONTENT_MAX_PCT:-}
+      NIFI_FLOWFILE_MAX_PCT: ${NIFI_FLOWFILE_MAX_PCT:-}
+      BACKEND_URL: ${BACKEND_URL:-}
+      FRONTEND_URL: ${FRONTEND_URL:-}
+      LOGIN_URL: ${LOGIN_URL:-}
+      FRONTEND_MARKER: ${FRONTEND_MARKER:-}
+      HES_LOGIN_USERID: ${HES_LOGIN_USERID:-}
+      HES_LOGIN_PASSWD: ${HES_LOGIN_PASSWD:-}
+      TLS_VERIFY: ${TLS_VERIFY:-}
+      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
+      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
+      GMAIL_REFRESH_TOKEN: ${GMAIL_REFRESH_TOKEN:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_TO: ${MAIL_TO:-}
+      DASHBOARD_URL: ${DASHBOARD_URL:-}
+      RETENTION_DAYS: ${RETENTION_DAYS:-}
+    volumes:
+      - data:/data
+    labels:
+      traefik.enable: true
+      # 列出本主機所有根網域；選填網域空值時用不會命中的 .invalid 佔位
+      # 來源限制：只放行私有網段與 NetBird（100.64.0.0/10），外網帶此 Host 也不匹配
+      traefik.http.routers.hes-proxy-watcher-web.rule: (Host(`${WATCHER_HOST_LAN:?WATCHER_HOST_LAN 未設定，見 .env.example}`) || Host(`${WATCHER_HOST_WAN:-hes-proxy-watcher-wan.invalid}`) || Host(`${WATCHER_HOST_EXTRA:-hes-proxy-watcher-extra.invalid}`) || Host(`${WATCHER_HOST_LEGACY_LAN:-hes-proxy-watcher-legacy-lan.invalid}`) || Host(`${WATCHER_HOST_LEGACY_WAN:-hes-proxy-watcher-legacy-wan.invalid}`) || Host(`${WATCHER_HOST_LEGACY_EXTRA:-hes-proxy-watcher-legacy-extra.invalid}`)) && (ClientIP(`10.0.0.0/8`) || ClientIP(`172.16.0.0/12`) || ClientIP(`192.168.0.0/16`) || ClientIP(`100.64.0.0/10`))
+      traefik.http.routers.hes-proxy-watcher-web.entrypoints: websecure
+      traefik.http.routers.hes-proxy-watcher-web.tls: true
+      traefik.http.routers.hes-proxy-watcher-web.middlewares: hes-proxy-watcher-auth
+      # 頁面露出受測主機資訊，Basic Auth 必填（空值時 basicAuth 失效、router 跟著失效）
+      traefik.http.middlewares.hes-proxy-watcher-auth.basicauth.users: ${WATCHER_AUTH_USERS:?WATCHER_AUTH_USERS 未設定，見 .env.example}
+      traefik.http.services.hes-proxy-watcher-web.loadbalancer.server.port: 8080
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+networks:
+  # 由 traefik project 建立，須先啟動 traefik
+  proxy:
+    name: traefik-proxy
+    external: true
+
+volumes:
+  # SQLite 資料庫（檢查結果、事故、通知）；docker compose down -v 會刪除
+  data:
