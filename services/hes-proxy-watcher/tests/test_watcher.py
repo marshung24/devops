@@ -11,7 +11,7 @@ from watcher import config
 from watcher.notifier import MailError, build_mail, notify_once
 from watcher.probes import Result, probe_login, probe_nifi, schedule, utc_iso
 from watcher.store import Store
-from watcher.web import card_status, render, shared_entry_hint
+from watcher.web import BadRequest, card_status, handle_api, make_server, shared_entry_hint
 
 ENV = {'HES_TARGET_HOST': 'hes.lan.example.com', 'NIFI_PG_ID': 'pg-1', 'HES_LOGIN_USERID': 'watcher',
        'HES_LOGIN_PASSWD': 'secret-pw', 'GMAIL_CLIENT_ID': 'cid', 'GMAIL_CLIENT_SECRET': 'csecret',
@@ -269,25 +269,103 @@ class NotifyTest(TempStore):
             self.assertIn(text, body)
 
 
-class PageTest(TempStore):
-    def test_empty_page(self):
-        html = render(self.store, cfg(), 'bogus')
-        self.assertIn('http-equiv="refresh" content="30"', html)
-        self.assertEqual(html.count('未知</span>'), 4)
-        self.assertEqual(html.count('尚無資料'), 2)
+class ApiTest(TempStore):
+    """儀表板 API：區間驗證、KPI 口徑、分桶、游標分頁、事故重疊與下鑽。"""
 
-    def test_page_with_data(self):
-        now = time.time()
-        self.store.record('nifi', utc_iso(now - 10), 30,
-                          Result(False, 'disk', 'DISK_THRESHOLD', 200, {'content_pct': 60.0}))
-        html = render(self.store, cfg(), '7d', now)
-        self.assertIn('磁碟門檻超標（背壓風險）', html)
-        self.assertIn('近 7 天', html)
-        self.assertIn('<polyline', html)
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+        self.base = self.now - 3600
+        # 後端：3 次失敗開事故、2 次成功恢復；前端：1 次成功
+        for i, ok in enumerate([False, False, False, True, True], 1):
+            self.store.record('backend', utc_iso(self.base + i * 60), 100 * i,
+                              Result(ok) if ok else Result(False, 'backend', 'TIMEOUT'))
+        self.store.record('frontend', utc_iso(self.base + 60), 50, Result(True, summary={'k': 1}))
+
+    def api(self, name, **q):
+        return handle_api(name, q, self.store, cfg(), self.now)
+
+    def rng(self, ago=7200, until=0):
+        return {'from': utc_iso(self.now - ago), 'to': utc_iso(self.now - until)}
+
+    def test_range_validation(self):
+        for q in ({}, {'from': 'x', 'to': 'y'}, self.rng(0, -1) | {'to': utc_iso(self.now - 10)},
+                  self.rng(31 * 86400)):
+            with self.assertRaises(BadRequest):
+                self.api('summary', **q)
+        with self.assertRaises(BadRequest):
+            self.api('results', **self.rng(), target='bogus')
+        self.assertIsNone(self.api('bogus', **self.rng()))
+
+    def test_overview(self):
+        d = self.api('overview')
+        cards = {c['target']: c for c in d['cards']}
+        self.assertEqual(d['retentionDays'], 30)
+        self.assertEqual(cards['nifi']['status'], '未知')
+        self.assertEqual(cards['frontend']['summary'], 'k=1')
+
+    def test_summary(self):
+        rows = {t['target']: t for t in self.api('summary', **self.rng())['targets']}
+        b = rows['backend']
+        self.assertEqual((b['checks'], b['fails'], b['successRate'], b['incidents'], b['maxMs']), (5, 3, 40.0, 1, 500))
+        self.assertEqual(b['avgMs'], 300)
+        self.assertEqual((rows['nifi']['checks'], rows['nifi']['successRate']), (0, None))
+        # 區間不含事故首次失敗時不計事故數
+        later = self.api('summary', **self.rng(3600 - 150))
+        self.assertEqual({t['target']: t for t in later['targets']}['backend']['incidents'], 0)
+
+    def test_history_buckets(self):
+        d = self.api('history', **self.rng())
+        self.assertEqual((d['stepSec'], d['buckets']), (60, 120))
+        pts = {t['target']: t['points'] for t in d['targets']}['backend']
+        self.assertEqual(sum(p['n'] for p in pts), 5)
+        self.assertEqual(sum(p['fails'] for p in pts), 3)
+        self.assertEqual(self.api('history', **self.rng(7 * 86400))['stepSec'], 2100)
+
+    def test_results_paging_and_filters(self):
+        for i in range(60):
+            self.store.record('nifi', utc_iso(self.base + 400 + i), 1, Result(True))
+        p1 = self.api('results', **self.rng(), target='nifi')
+        self.assertEqual(len(p1['items']), 50)
+        p2 = self.api('results', **self.rng(), target='nifi', cursor=str(p1['nextCursor']))
+        self.assertEqual((len(p2['items']), p2['nextCursor']), (10, None))
+        self.assertLess(p2['items'][0]['id'], p1['items'][-1]['id'])
+        fails = self.api('results', **self.rng(), outcome='fail')['items']
+        self.assertEqual({(r['target'], r['reason']) for r in fails}, {('backend', 'backend:TIMEOUT')})
+
+    def test_incidents_overlap(self):
+        items = self.api('incidents', **self.rng())['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual((items[0]['durationSec'], items[0]['downMail'][:3]), (240, '未寄出'))
+        # 恢復後才開始的區間、只看其他對象：都不列出
+        self.assertEqual(self.api('incidents', **self.rng(3600 - 400))['items'], [])
+        self.assertEqual(self.api('incidents', **self.rng(), target='frontend')['items'], [])
 
 
-if __name__ == '__main__':
-    unittest.main()
+class ServerTest(TempStore):
+    """HTTP 路由：首頁與 Chart.js 回靜態檔、API 回 JSON、參數錯誤 400、未知路徑 404。"""
+
+    def test_routes(self):
+        import threading
+        import urllib.error
+        from urllib.request import urlopen
+        srv = make_server(self.store, cfg(), 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f'http://127.0.0.1:{srv.server_address[1]}'
+        try:
+            with urlopen(url + '/') as r:
+                self.assertIn('data-tour-id="filters"', r.read().decode())
+            with urlopen(url + '/static/chart.umd.min.js') as r:
+                self.assertIn('Chart.js v4.4.3', r.read().decode()[:200])
+            with urlopen(url + '/api/overview') as r:
+                self.assertEqual(len(json.loads(r.read())['cards']), 4)
+            for path, code in (('/api/summary?from=x', 400), ('/api/nope?from=x', 404), ('/other', 404)):
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    urlopen(url + path)
+                self.assertEqual(e.exception.code, code)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 class FetchTest(unittest.TestCase):

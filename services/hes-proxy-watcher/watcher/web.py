@@ -1,22 +1,33 @@
-"""唯讀狀態網頁：伺服器端產生 HTML＋內嵌 SVG，只讀資料庫；存取保護由 traefik（Basic Auth＋ClientIP）負責。"""
+"""唯讀網頁：靜態儀表板（static/）＋JSON API，只讀資料庫；存取保護由 traefik（Basic Auth＋ClientIP）負責。
+API 與口徑見 docs/hes-proxy-watcher/README.md §4；時間一律以 UTC ISO 傳遞，由頁面轉台北時間顯示。"""
 import json
+import math
 import time
-from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .config import INTERVALS, TARGETS
-from .notifier import LABELS, duration_text, local_time, parse_iso
-from .probes import DISK_THRESHOLD_REASON
+from .notifier import LABELS, local_time, parse_iso
+from .probes import DISK_THRESHOLD_REASON, utc_iso
 
-RANGES = {'24h': 86400, '7d': 7 * 86400}
-BUCKETS = 288
-# 共用入口判定的對象：走同一個公開入口 nginx
+MAX_BUCKETS = 288
+MIN_BUCKET_SEC = 60
+PAGE_SIZE = 50
+MAX_INCIDENTS = 200
+# 共用入口判定的對象：走同一個公開入口
 ENTRY_TARGETS = ('backend', 'frontend', 'login')
-COLORS = {'正常': '#2e7d32', '待確認': '#f9a825', '故障': '#c62828', '未知': '#757575'}
+STATIC_DIR = Path(__file__).parent / 'static'
+# 路徑 → (檔名, Content-Type)；只服務這兩個檔
+STATIC_FILES = {'/': ('index.html', 'text/html; charset=utf-8'),
+                '/static/chart.umd.min.js': ('chart.umd.min.js', 'text/javascript; charset=utf-8')}
 
 
-# ---- 狀態判定：卡片狀態只由 target_state 與最新結果導出 ----
+class BadRequest(Exception):
+    """查詢參數不合法；訊息回給頁面顯示。"""
+
+
+# ---- 狀態判定：現況卡狀態只由 target_state 與最新結果導出 ----
 
 def card_status(last, state, interval, now):
     """last：最新 probe_result（可 None）；state：target_state。新鮮度優先，超過 2 個週期沒有結果即未知。"""
@@ -49,7 +60,7 @@ def shared_entry_hint(latest, cfg):
 def reason_text(r):
     """失敗原因：stage＋error_code；NiFi 磁碟超標改顯示背壓風險文字。"""
     if r is None or r['ok']:
-        return '—'
+        return ''
     if r['error_code'] == 'DISK_THRESHOLD':
         return DISK_THRESHOLD_REASON
     return ':'.join(x for x in (r['stage'], r['error_code']) if x)
@@ -62,30 +73,6 @@ def summary_text(r):
     return ', '.join(f'{k}={v}' for k, v in json.loads(r['summary']).items())
 
 
-# ---- 頁面 ----
-
-def svg_history(rows, since, span):
-    """單一對象的成敗時間軸（色塊）與耗時折線（0～10 秒固定刻度）；rows 依時間排序。"""
-    width = BUCKETS * 3
-    step = span / BUCKETS
-    buckets = [[] for _ in range(BUCKETS)]
-    for r in rows:
-        i = int((parse_iso(r['started_at']).timestamp() - since) // step)
-        if 0 <= i < BUCKETS:
-            buckets[i].append(r)
-    rects, points = [], []
-    for i, b in enumerate(buckets):
-        if not b:
-            continue
-        color = '#2e7d32' if all(r['ok'] for r in b) else '#c62828'
-        rects.append(f'<rect x="{i * 3}" y="0" width="3" height="16" fill="{color}"/>')
-        avg = sum(r['duration_ms'] for r in b) / len(b)
-        points.append(f'{i * 3 + 1.5},{40 - min(avg, 10000) / 10000 * 38:.1f}')
-    return (f'<svg width="{width}" height="16" class="tl">{"".join(rects)}</svg>'
-            f'<svg width="{width}" height="40" class="dur"><polyline fill="none" stroke="#1565c0" '
-            f'stroke-width="1" points="{" ".join(points)}"/></svg>')
-
-
 def mail_text(n):
     """通知列 → 寄送狀態文字；未寄出時帶嘗試次數與最後錯誤。"""
     if n is None:
@@ -96,99 +83,169 @@ def mail_text(n):
     return f'未寄出（嘗試 {n["attempts"]} 次{err}）'
 
 
-def render(store, cfg, range_key, now=None):
-    """組出整頁 HTML。range_key 不在 RANGES 時用 24h。"""
-    now = now or time.time()
-    range_key = range_key if range_key in RANGES else '24h'
-    span = RANGES[range_key]
-    since = now - span
-    since_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since))
-    db = store.read()
+# ---- 查詢參數 ----
+
+def parse_range(q, retention_days):
+    """from／to（UTC ISO）→ (since_iso, until_iso, since_ts, until_ts)；區間 [from, to)，長度須 >0 且 ≤ 保留天數。"""
+    try:
+        since, until = parse_iso(q.get('from', '')), parse_iso(q.get('to', ''))
+    except ValueError:
+        raise BadRequest('from／to 須為 UTC ISO（例：2026-01-01T00:00:00Z）') from None
+    span = (until - since).total_seconds()
+    if span <= 0:
+        raise BadRequest('迄須晚於起')
+    if span > retention_days * 86400:
+        raise BadRequest(f'區間不可超過保留期 {retention_days} 天')
+    return utc_iso(since.timestamp()), utc_iso(until.timestamp()), since.timestamp(), until.timestamp()
+
+
+def parse_target(q):
+    """target 參數：空字串＝全部，否則須為已知對象。"""
+    t = q.get('target', '')
+    if t and t not in TARGETS:
+        raise BadRequest(f'未知對象：{t}')
+    return t
+
+
+# ---- API：各自獨立查詢，回傳可直接 JSON 序列化的 dict ----
+
+def api_overview(db, cfg, now):
+    """現況卡（不受區間影響）、共用入口提示、保留天數。"""
     latest = {t: db.execute('SELECT * FROM probe_result WHERE target=? ORDER BY started_at DESC, id DESC LIMIT 1',
                             (t,)).fetchone() for t in TARGETS}
     states = {r['target']: r for r in db.execute('SELECT * FROM target_state')}
-    has_data = any(latest.values())
-
-    out = ['<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">',
-           '<meta http-equiv="refresh" content="30"><title>hes-proxy-watcher</title><style>',
-           'body{font-family:sans-serif;margin:1.5em;color:#222}.cards{display:flex;gap:1em;flex-wrap:wrap}',
-           '.card{border:1px solid #ccc;border-radius:6px;padding:.8em;min-width:14em}',
-           '.st{font-weight:bold;color:#fff;padding:.1em .5em;border-radius:4px}.hint{background:#fff3e0;',
-           'border:1px solid #fb8c00;padding:.6em;margin:1em 0}table{border-collapse:collapse}',
-           'td,th{border:1px solid #ddd;padding:.3em .6em;text-align:left;font-size:.9em}svg{display:block}',
-           '.small{color:#666;font-size:.85em}</style></head><body><h1>hes-proxy-watcher</h1>',
-           f'<p class="small">顯示時間為台北時間；頁面每 30 秒自動更新。現在：{local_time(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)))}</p>']
-    if shared_entry_hint(latest, cfg):
-        out.append('<div class="hint">疑似共用入口或路徑故障：後端、前端、登入中有兩項以上經同一入口失敗。</div>')
-
-    out.append('<div class="cards">')
+    cards = []
     for t in TARGETS:
         r = latest[t]
-        st = card_status(r, states[t], INTERVALS[t], now)
-        dur = f'{r["duration_ms"]} ms' if r else '—'
-        out.append(f'<div class="card"><h3>{escape(LABELS[t])}</h3>'
-                   f'<p><span class="st" style="background:{COLORS[st]}">{st}</span></p>'
-                   f'<p>最後檢查：{local_time(r["started_at"]) if r else "—"}</p>'
-                   f'<p>耗時：{dur}</p>'
-                   f'<p>原因：{escape(reason_text(r))}</p>'
-                   f'<p class="small">{escape(summary_text(r))}</p></div>')
-    out.append('</div>')
+        cards.append({'target': t, 'label': LABELS[t], 'intervalSec': INTERVALS[t],
+                      'status': card_status(r, states[t], INTERVALS[t], now),
+                      'startedAt': r['started_at'] if r else None, 'durationMs': r['duration_ms'] if r else None,
+                      'reason': reason_text(r), 'summary': summary_text(r)})
+    return {'now': utc_iso(now), 'retentionDays': cfg.retention_days, 'cards': cards,
+            'sharedEntryHint': shared_entry_hint(latest, cfg)}
 
-    other = '7d' if range_key == '24h' else '24h'
-    out.append(f'<h2>歷史（{"近 24 小時" if range_key == "24h" else "近 7 天"}）'
-               f' <a class="small" href="?range={other}">切換{"7 天" if other == "7d" else "24 小時"}</a></h2>')
-    if not has_data:
-        out.append('<p>尚無資料</p>')
-    else:
-        out.append('<p class="small">色塊：綠＝全部成功、紅＝有失敗；藍線：平均耗時（0～10 秒）。</p>')
-        for t in TARGETS:
-            rows = db.execute('SELECT started_at, ok, duration_ms FROM probe_result WHERE target=? AND started_at>=?'
-                              ' ORDER BY started_at', (t, since_iso)).fetchall()
-            out.append(f'<h4>{escape(LABELS[t])}</h4>{svg_history(rows, since, span)}')
 
-    out.append('<h2>事故</h2>')
-    incidents = db.execute('SELECT * FROM incident ORDER BY id DESC LIMIT 50').fetchall()
-    if not incidents:
-        out.append('<p>尚無資料</p>')
-    else:
-        out.append('<table><tr><th>ID</th><th>對象</th><th>開始</th><th>持續</th><th>恢復</th><th>最後錯誤</th>'
-                   '<th>故障信</th><th>恢復信</th></tr>')
-        for i in incidents:
-            mails = {n['kind']: n for n in db.execute('SELECT * FROM notification WHERE incident_id=?', (i['id'],))}
-            end = parse_iso(i['recovered_at']).timestamp() if i['recovered_at'] else now
-            lasted = duration_text(end - parse_iso(i['first_fail_at']).timestamp())
-            out.append(f'<tr><td>{i["id"]}</td><td>{escape(LABELS.get(i["target"], i["target"]))}</td>'
-                       f'<td>{local_time(i["first_fail_at"])}</td><td>{lasted}{"" if i["recovered_at"] else "（持續中）"}</td>'
-                       f'<td>{local_time(i["recovered_at"])}</td><td>{escape(i["last_error"] or "—")}</td>'
-                       f'<td>{escape(mail_text(mails.get("down")))}</td><td>{escape(mail_text(mails.get("up")))}</td></tr>')
-        out.append('</table>')
-    out.append('</body></html>')
-    return ''.join(out)
+def api_summary(db, since, until):
+    """區間 KPI：每對象檢查數、失敗數、成功率（檢查數 0 為 None）、平均／最大耗時、首次失敗落在區間的事故數。"""
+    stats = {r['target']: r for r in db.execute(
+        'SELECT target, count(*) n, sum(1 - ok) fails, avg(duration_ms) avg_ms, max(duration_ms) max_ms'
+        ' FROM probe_result WHERE started_at >= ? AND started_at < ? GROUP BY target', (since, until))}
+    incidents = dict(db.execute('SELECT target, count(*) FROM incident WHERE first_fail_at >= ? AND first_fail_at < ?'
+                                ' GROUP BY target', (since, until)).fetchall())
+    rows = []
+    for t in TARGETS:
+        s = stats.get(t)
+        n = s['n'] if s else 0
+        rows.append({'target': t, 'label': LABELS[t], 'checks': n, 'fails': s['fails'] if s else 0,
+                     'successRate': round(100 * (n - s['fails']) / n, 2) if n else None,
+                     'avgMs': round(s['avg_ms']) if s else None, 'maxMs': s['max_ms'] if s else None,
+                     'incidents': incidents.get(t, 0)})
+    return {'from': since, 'to': until, 'targets': rows}
+
+
+def api_history(db, since, until, since_ts, until_ts):
+    """區間趨勢：依時間分桶（≤288 桶、每桶 ≥60 秒），每對象每桶的檢查數、失敗數、平均耗時；無資料的桶不回傳。"""
+    step = max(MIN_BUCKET_SEC, math.ceil((until_ts - since_ts) / MAX_BUCKETS / 60) * 60)
+    series = {t: [] for t in TARGETS}
+    for r in db.execute(
+            "SELECT target, CAST((strftime('%s', started_at) - ?) / ? AS INTEGER) b, count(*) n,"
+            ' sum(1 - ok) fails, avg(duration_ms) avg_ms FROM probe_result'
+            ' WHERE started_at >= ? AND started_at < ? GROUP BY target, b ORDER BY b',
+            (int(since_ts), step, since, until)):
+        series[r['target']].append({'i': r['b'], 'n': r['n'], 'fails': r['fails'], 'avgMs': round(r['avg_ms'])})
+    return {'from': since, 'to': until, 'stepSec': step, 'buckets': math.ceil((until_ts - since_ts) / step),
+            'targets': [{'target': t, 'label': LABELS[t], 'points': series[t]} for t in TARGETS]}
+
+
+def api_results(db, since, until, target, outcome, cursor):
+    """區間檢查記錄，新到舊；outcome：''／ok／fail；cursor：上一頁最後一筆 id，往更舊翻。"""
+    sql, args = 'SELECT * FROM probe_result WHERE started_at >= ? AND started_at < ?', [since, until]
+    if target:
+        sql, args = sql + ' AND target = ?', args + [target]
+    if outcome in ('ok', 'fail'):
+        sql, args = sql + ' AND ok = ?', args + [int(outcome == 'ok')]
+    if cursor:
+        sql, args = sql + ' AND id < ?', args + [cursor]
+    rows = db.execute(sql + ' ORDER BY id DESC LIMIT ?', args + [PAGE_SIZE + 1]).fetchall()
+    items = [{'id': r['id'], 'target': r['target'], 'label': LABELS.get(r['target'], r['target']),
+              'startedAt': r['started_at'], 'durationMs': r['duration_ms'], 'ok': bool(r['ok']),
+              'httpStatus': r['http_status'], 'reason': reason_text(r), 'summary': summary_text(r)}
+             for r in rows[:PAGE_SIZE]]
+    return {'items': items, 'nextCursor': items[-1]['id'] if len(rows) > PAGE_SIZE else None}
+
+
+def api_incidents(db, since, until, target, now):
+    """與區間重疊的事故（新到舊，最多 200 筆）：首次失敗早於迄，且未恢復或恢復不早於起；附寄信狀態與持續秒數。"""
+    sql = ('SELECT * FROM incident WHERE first_fail_at < ? AND (recovered_at IS NULL OR recovered_at >= ?)'
+           + (' AND target = ?' if target else '') + ' ORDER BY id DESC LIMIT ?')
+    args = [until, since] + ([target] if target else []) + [MAX_INCIDENTS]
+    items = []
+    for i in db.execute(sql, args).fetchall():
+        mails = {n['kind']: n for n in db.execute('SELECT * FROM notification WHERE incident_id=?', (i['id'],))}
+        end = parse_iso(i['recovered_at']).timestamp() if i['recovered_at'] else now
+        items.append({'id': i['id'], 'target': i['target'], 'label': LABELS.get(i['target'], i['target']),
+                      'firstFailAt': i['first_fail_at'], 'confirmedAt': i['confirmed_at'],
+                      'recoveredAt': i['recovered_at'], 'lastError': i['last_error'],
+                      'durationSec': int(end - parse_iso(i['first_fail_at']).timestamp()),
+                      'downMail': mail_text(mails.get('down')), 'upMail': mail_text(mails.get('up'))})
+    return {'items': items, 'truncated': len(items) == MAX_INCIDENTS}
+
+
+def handle_api(name, q, store, cfg, now):
+    """API 名稱＋查詢參數 → dict；未知名稱回 None，參數錯誤拋 BadRequest。"""
+    db = store.read()
+    if name == 'overview':
+        return api_overview(db, cfg, now)
+    if name not in ('summary', 'history', 'results', 'incidents'):
+        return None
+    since, until, since_ts, until_ts = parse_range(q, cfg.retention_days)
+    if name == 'summary':
+        return api_summary(db, since, until)
+    if name == 'history':
+        return api_history(db, since, until, since_ts, until_ts)
+    if name == 'incidents':
+        return api_incidents(db, since, until, parse_target(q), now)
+    try:
+        cursor = int(q['cursor']) if q.get('cursor') else None
+    except ValueError:
+        raise BadRequest('cursor 須為整數') from None
+    return api_results(db, since, until, parse_target(q), q.get('outcome', ''), cursor)
 
 
 def make_server(store, cfg, port):
-    """建立 ThreadingHTTPServer：GET / 回狀態頁（?range=7d 切 7 天），其餘路徑 404。"""
+    """建立 ThreadingHTTPServer：GET / 與 Chart.js 回靜態檔、/api/<名稱> 回 JSON，其餘 404。"""
+    static = {path: ((STATIC_DIR / name).read_bytes(), ctype) for path, (name, ctype) in STATIC_FILES.items()}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             u = urlsplit(self.path)
-            if u.path != '/':
+            if u.path in static:
+                self._send(200, *static[u.path])
+                return
+            if not u.path.startswith('/api/'):
                 self.send_error(404)
                 return
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
             try:
-                body = render(store, cfg, parse_qs(u.query).get('range', [''])[0]).encode()
+                data = handle_api(u.path[5:], q, store, cfg, time.time())
+                status = 200 if data is not None else 404
+                data = data if data is not None else {'error': 'not-found'}
+            except BadRequest as e:
+                status, data = 400, {'error': 'bad-request', 'detail': str(e)}
             except Exception as e:  # noqa: BLE001
-                print(f'[web] 產生頁面失敗：{type(e).__name__}: {e}', flush=True)
-                self.send_error(500)
-                return
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
+                print(f'[web] {u.path} 失敗：{type(e).__name__}: {e}', flush=True)
+                status, data = 500, {'error': 'internal'}
+            self._send(status, json.dumps(data, ensure_ascii=False).encode(), 'application/json; charset=utf-8')
+
+        def _send(self, status, body, ctype):
+            self.send_response(status)
+            self.send_header('Content-Type', ctype)
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def log_message(self, *args):
-            pass  # 每 30 秒自動更新，不記存取日誌
+            pass  # 頁面定時自動更新，不記存取日誌
 
     return ThreadingHTTPServer(('0.0.0.0', port), Handler)
