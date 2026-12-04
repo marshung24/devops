@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hes-proxy-watcher</title>
+<!-- 監視儀表板：靜態單頁，資料來自同源 /api/*（規格見 docs/hes-proxy-watcher/README.md §4）；版面與導覽沿用 p6 報表 Dashboard -->
+<style>
+  :root {
+    --bg: #f5f5f7; --card: #ffffff; --border: #e5e5e7; --text: #1d1d1f; --muted: #6e6e73;
+    --accent: #0071e3; --danger: #d70015; --warn: #b8860b; --ok: #1a7f37; --unknown: #757575;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, "Segoe UI", "Microsoft JhengHei", "Noto Sans TC", sans-serif;
+    font-feature-settings: 'tnum';
+  }
+  header {
+    background: var(--card); border-bottom: 1px solid var(--border);
+    padding: 14px 24px; position: sticky; top: 0; z-index: 50;
+  }
+  header h1 { margin: 0; font-size: 18px; font-weight: 700; }
+  header .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  main { max-width: 1400px; margin: 0 auto; padding: 20px; }
+
+  .banner { display: none; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
+  #errorBanner { background: #fdeceb; color: var(--danger); border: 1px solid #f7c6c2; }
+  #sharedHint { background: #fff4e5; color: #8a5300; border: 1px solid #ffd9a0; }
+
+  .section-title { font-size: 17px; font-weight: 700; margin: 6px 0 10px; padding-left: 10px;
+    border-left: 4px solid var(--accent); }
+  .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .status-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+    border-top: 4px solid var(--unknown); font-size: 13px; line-height: 1.7; }
+  .status-card h3 { margin: 0 0 6px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+  .status-card .meta { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .status-card .reason { color: var(--danger); }
+  .st { font-size: 12px; font-weight: 700; color: #fff; padding: 2px 10px; border-radius: 10px; background: var(--unknown); }
+  .st-正常 { background: var(--ok); } .st-待確認 { background: var(--warn); }
+  .st-故障 { background: var(--danger); } .st-未知 { background: var(--unknown); }
+  .status-card.c-正常 { border-top-color: var(--ok); } .status-card.c-待確認 { border-top-color: var(--warn); }
+  .status-card.c-故障 { border-top-color: var(--danger); }
+
+  .filter-bar {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; margin-bottom: 16px; display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;
+  }
+  .filter-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .filter-group { display: flex; flex-direction: column; gap: 4px; }
+  .filter-group-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .filter-hint { font-size: 11px; line-height: 1.5; color: var(--muted); max-width: 460px; }
+  .filter-field input, .filter-field select {
+    font-size: 13px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; min-width: 120px;
+  }
+  .filter-field input:disabled { background: var(--bg); color: var(--muted); }
+  .filter-bar button {
+    font-size: 13px; padding: 7px 16px; border-radius: 6px; border: none; cursor: pointer;
+    background: var(--accent); color: white; font-weight: 600;
+  }
+  .filter-bar button:hover { opacity: .9; }
+
+  .tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+  .tab-btn {
+    padding: 10px 18px; font-size: 14px; font-weight: 600; color: var(--muted); white-space: nowrap;
+    background: none; border: none; cursor: pointer; border-bottom: 2px solid transparent;
+  }
+  .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 14px; }
+  .card h3 { margin: 0 0 10px 0; font-size: 14px; font-weight: 600; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; text-align: center; }
+  .kpi .label { font-size: 12px; color: var(--muted); }
+  .kpi .value { font-size: 26px; font-weight: 700; margin-top: 4px; }
+  .kpi.ok .value { color: var(--ok); }
+  .kpi.warn .value { color: var(--warn); }
+  .kpi.danger .value { color: var(--danger); }
+  .scope-note { font-size: 12px; color: var(--muted); margin: -6px 0 14px 0; }
+  .chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 760px) { .chart-grid { grid-template-columns: minmax(0, 1fr); } }
+  .chart-grid canvas { max-height: 300px; }
+
+  .help-ic { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+    margin-left: 6px; border-radius: 50%; border: 1px solid var(--muted); color: var(--muted);
+    font-size: 11px; font-weight: 700; line-height: 1; cursor: pointer; vertical-align: middle; user-select: none; }
+  .help-ic:hover { background: var(--muted); color: #fff; }
+  #helpPopover { position: absolute; z-index: 60; max-width: 340px; background: var(--card); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.6;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, .15); display: none; }
+
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 160px; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  tbody tr.row-clickable { cursor: pointer; }
+  tbody tr.row-clickable:hover { background: #f9f9fb; }
+  tbody tr.row-error { background: #fff6f6; }
+  tbody tr.row-error td.res { color: var(--danger); font-weight: 600; }
+  .pagination { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
+  .pagination button {
+    font-size: 13px; padding: 7px 16px; border-radius: 6px; border: 1px solid var(--border);
+    background: white; cursor: pointer; margin-left: 6px;
+  }
+  .pagination button:disabled { opacity: .4; cursor: not-allowed; }
+
+  .state-msg { text-align: center; color: var(--muted); padding: 32px 0; font-size: 14px; }
+  .state-msg.error { color: var(--danger); }
+
+  #drilldownOverlay {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 100;
+    align-items: center; justify-content: center; padding: 20px;
+  }
+  #drilldownOverlay.active { display: flex; }
+  #drilldownPanel {
+    background: var(--card); border-radius: 12px; width: 100%; max-width: 1200px; max-height: 88vh;
+    overflow: auto; padding: 20px;
+  }
+  #drilldownPanel .dd-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  #drilldownPanel h2 { margin: 0; font-size: 16px; }
+  #drilldownPanel .close-btn { border: none; background: none; font-size: 20px; cursor: pointer; color: var(--muted); }
+  .dd-meta { font-size: 12px; color: var(--muted); margin-bottom: 12px; line-height: 1.7; }
+
+  /* 首次使用導覽：spotlight 遮罩＋分步驟卡片 */
+  .tour-replay-btn {
+    font-size: 12px; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--card); color: var(--text); cursor: pointer; white-space: nowrap;
+  }
+  .tour-replay-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .tour-overlay { position: fixed; inset: 0; z-index: 9998; pointer-events: auto; }
+  .tour-overlay-bg { position: absolute; inset: 0; background: rgba(15,23,42,0.55); }
+  .tour-spotlight {
+    position: fixed; box-shadow: 0 0 0 9999px rgba(15,23,42,0.55); border-radius: 8px;
+    outline: 3px solid #ffb300; outline-offset: 2px; pointer-events: none;
+  }
+  .tour-card {
+    position: fixed; z-index: 9999; background: var(--card); padding: 20px 22px; border-radius: 10px;
+    box-shadow: 0 16px 48px rgba(0,0,0,0.35);
+    width: min(540px, calc(100vw - 32px)); max-width: min(540px, calc(100vw - 32px));
+  }
+  .tour-card h4 { margin: 0 0 12px; font-size: 16px; color: var(--accent); display: flex; align-items: center; gap: 10px; }
+  .tour-card h4 .badge-step {
+    background: #5856d6; color: #fff; font-size: 11px; padding: 3px 10px; border-radius: 999px;
+    font-weight: 600; letter-spacing: 0.3px; flex-shrink: 0;
+  }
+  .tour-card .body { font-size: 13px; line-height: 1.7; color: var(--text); }
+  .tour-card .body p { margin: 0 0 10px; }
+  .tour-card .body strong { color: var(--accent); }
+  .tour-card .body .tip-msg {
+    background: #e3f2fd; padding: 10px 14px; border-radius: 6px; border-left: 4px solid var(--accent);
+    margin-top: 10px; color: #0d47a1; font-size: 12px;
+  }
+  .tour-actions {
+    display: flex; align-items: center; gap: 10px; margin-top: 16px; padding-top: 12px;
+    border-top: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .tour-actions .tour-progress { font-size: 12px; color: var(--muted); margin-right: auto; }
+  .tour-actions button {
+    padding: 6px 14px; font-size: 13px; border-radius: 5px; border: 1px solid var(--border);
+    background: #f5f5f7; cursor: pointer; font-family: inherit;
+  }
+  .tour-actions button:hover { background: #fff; border-color: var(--accent); color: var(--accent); }
+  .tour-actions button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-row">
+    <div>
+      <h1>hes-proxy-watcher</h1>
+      <div class="sub">HES proxy 的 NiFi、後端、前端與登入監視；時間為台北時間</div>
+    </div>
+    <button type="button" id="tourReplayBtn" class="tour-replay-btn" data-tour-id="replay">🧭 導覽</button>
+  </div>
+</header>
+
+<main>
+  <div class="banner" id="errorBanner"></div>
+  <div class="banner" id="sharedHint">疑似共用入口或路徑故障：後端、前端、登入中有兩項以上經同一入口失敗，先查入口或網路。</div>
+
+  <h2 class="section-title">現況<span class="help-ic" data-help="不受下方區間影響，每 30 秒更新。超過 2 個檢查週期沒有結果＝未知（優先）；有進行中事故＝故障；最新一次失敗但未達確認次數＝待確認；其餘＝正常。">?</span></h2>
+  <div id="statusState"></div>
+  <div class="status-grid" id="statusGrid" data-tour-id="cards"></div>
+
+  <div class="filter-bar" data-tour-id="filters">
+    <div class="filter-group">
+      <div class="filter-group-row">
+        <div class="filter-field">
+          <label for="fRange">區間</label>
+          <select id="fRange">
+            <option value="24h">近 24 小時</option>
+            <option value="7d">近 7 天</option>
+            <option value="30d">近 30 天</option>
+            <option value="custom">自訂日期</option>
+          </select>
+        </div>
+        <div class="filter-field"><label for="fFrom">起（含）</label><input type="date" id="fFrom" disabled></div>
+        <div class="filter-field"><label for="fTo">迄（含）</label><input type="date" id="fTo" disabled></div>
+      </div>
+      <div class="filter-hint" id="rangeHint">預設區間每 30 秒自動更新；自訂日期不自動更新。</div>
+    </div>
+    <div class="filter-field">
+      <label for="fTarget">對象</label>
+      <select id="fTarget"><option value="">全部</option></select>
+    </div>
+    <div class="filter-group">
+      <div class="filter-field">
+        <label for="fOutcome">檢查結果</label>
+        <select id="fOutcome"><option value="">全部</option><option value="fail">失敗</option><option value="ok">成功</option></select>
+      </div>
+      <div class="filter-hint">僅影響檢查記錄分頁</div>
+    </div>
+    <button id="applyBtn">套用篩選</button>
+  </div>
+
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="summary">統計</button>
+    <button class="tab-btn" data-tab="results" data-tour-id="results-tab">檢查記錄</button>
+    <button class="tab-btn" data-tab="incidents" data-tour-id="incidents-tab">事故</button>
+  </div>
+
+  <div class="tab-panel active" id="panel-summary">
+    <div id="summaryState"></div>
+    <div id="summaryContent" style="display:none;">
+      <div class="kpi-grid" id="kpiGrid" data-tour-id="kpis"></div>
+      <div class="scope-note" id="kpiScope"></div>
+      <div class="card">
+        <h3>各對象<span class="help-ic" data-help="檢查數＝區間內的檢查次數；各對象週期不同（NiFi、後端、前端 60 秒，登入 300 秒），檢查數不可直接相比。事故數＝首次失敗落在區間內的事故。">?</span></h3>
+        <div class="table-scroll"><table>
+          <thead><tr><th>對象</th><th class="num">檢查數</th><th class="num">失敗數</th><th class="num">成功率</th>
+            <th class="num">平均耗時</th><th class="num">最大耗時</th><th class="num">事故數</th></tr></thead>
+          <tbody id="targetRows"></tbody>
+        </table></div>
+      </div>
+    </div>
+    <div id="historyState"></div>
+    <div class="chart-grid" id="historyContent" data-tour-id="trend" style="display:none;">
+      <div class="card"><h3>成功率趨勢<span class="help-ic" data-help="每個時間桶內「成功檢查數／檢查數」。斷線處＝該桶沒有檢查紀錄（watcher 停機或尚未開始），不是 0%。滑過可看該桶檢查數與失敗數。">?</span></h3><canvas id="rateChart"></canvas></div>
+      <div class="card"><h3>平均耗時趨勢<span class="help-ic" data-help="每個時間桶內檢查耗時的平均（毫秒），含失敗檢查；逾時上限 10 秒。">?</span></h3><canvas id="durChart"></canvas></div>
+    </div>
+  </div>
+
+  <div class="tab-panel" id="panel-results">
+    <div id="resultsState"></div>
+    <div class="card" id="resultsContent" data-tour-id="results-table" style="display:none;">
+      <div class="table-scroll"><table>
+        <thead><tr><th>時間</th><th>對象</th><th>結果</th><th class="num">耗時</th><th class="num">HTTP</th><th>原因</th><th>摘要</th></tr></thead>
+        <tbody id="resultRows"></tbody>
+      </table></div>
+      <div class="pagination">
+        <span id="resultsPageInfo"></span>
+        <span><button id="firstPageBtn" disabled>回第一頁</button><button id="nextPageBtn" disabled>下一頁（較舊）</button></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-panel" id="panel-incidents">
+    <div id="incidentsState"></div>
+    <div class="card" id="incidentsContent" data-tour-id="incidents-table" style="display:none;">
+      <div class="table-scroll"><table>
+        <thead><tr><th>ID</th><th>對象</th><th>首次失敗</th><th>持續</th><th>恢復</th><th>最後錯誤</th><th>故障信</th><th>恢復信</th></tr></thead>
+        <tbody id="incidentRows"></tbody>
+      </table></div>
+      <div class="pagination"><span id="incidentsNote"></span></div>
+    </div>
+  </div>
+</main>
+
+<div id="helpPopover"></div>
+
+<div id="drilldownOverlay">
+  <div id="drilldownPanel">
+    <div class="dd-header">
+      <h2 id="ddTitle">事故下鑽</h2>
+      <button class="close-btn" id="ddCloseBtn" aria-label="關閉">&times;</button>
+    </div>
+    <div class="dd-meta" id="ddMeta"></div>
+    <div id="ddState"></div>
+    <div id="ddContent" style="display:none;">
+      <div class="table-scroll"><table>
+        <thead><tr><th>時間</th><th>結果</th><th class="num">耗時</th><th class="num">HTTP</th><th>原因</th><th>摘要</th></tr></thead>
+        <tbody id="ddRows"></tbody>
+      </table></div>
+      <div class="pagination">
+        <span id="ddPageInfo"></span>
+        <span><button id="ddFirstBtn" disabled>回第一頁</button><button id="ddNextBtn" disabled>下一頁（較舊）</button></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="static/chart.umd.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // =========================================================================
+  // 狀態與共用工具
+  // =========================================================================
+
+  var API_BASE = 'api/';
+  var REFRESH_MS = 30000;
+  var TARGET_COLORS = { nifi: '#8e44ad', backend: '#0071e3', frontend: '#e67e22', login: '#16a2b8' };
+  var PRESETS = { '24h': 86400, '7d': 7 * 86400, '30d': 30 * 86400 };
+  var state = {
+    filters: { range: '24h', from: '', to: '', target: '', outcome: '' },
+    retentionDays: 30,
+    activeTab: 'summary',
+    dirty: { summary: true, results: true, incidents: true },
+    results: newPaging(),
+    drill: newPaging()
+  };
+  // 游標分頁狀態：range 在第 1 頁載入時固定，翻頁沿用，避免滑動區間讓後續頁漏資料或變空
+  function newPaging() { return { cursor: null, next: null, page: 1, range: null }; }
+  var charts = {}; // Chart.js 實例快取，重繪前先 destroy 避免疊圖
+
+  // 回顯內容含受測系統回的錯誤碼與版本字串，組 innerHTML 前一律跳脫（含屬性用的雙引號）
+  function esc(s) {
+    var div = document.createElement('div');
+    div.textContent = s == null ? '' : String(s);
+    return div.innerHTML.replace(/"/g, '&quot;');
+  }
+
+  // UTC ISO → 台北時間 'YYYY-MM-DD HH:mm:ss'（sv-SE 語系輸出即此格式）
+  var TPE_FMT = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  function fmtTime(iso) { return iso ? TPE_FMT.format(new Date(iso)) : '—'; }
+  function toIso(ms) { return new Date(ms).toISOString().slice(0, 19) + 'Z'; }
+  function tpeToday(offsetDays) { return fmtTime(toIso(Date.now() + (offsetDays || 0) * 86400000)).slice(0, 10); }
+
+  function fmtMs(v) { return v == null ? 'N/A' : v.toLocaleString() + ' ms'; }
+  function fmtRate(v) { return v == null ? 'N/A' : v.toFixed(2) + '%'; }
+  function fmtDuration(sec) {
+    var d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    var parts = [[d, ' 天'], [h, ' 小時'], [m, ' 分'], [s, ' 秒']];
+    while (parts.length > 1 && parts[0][0] === 0) parts.shift();
+    return parts.map(function (p) { return p[0] + p[1]; }).join(' ');
+  }
+
+  function qs(params) {
+    return Object.keys(params).filter(function (k) { return params[k] !== '' && params[k] != null; })
+      .map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
+  }
+
+  // 統一 fetch：非 2xx 解析 {error, detail}；網路失敗也轉成同一種錯誤
+  function apiFetch(name, params) {
+    return fetch(API_BASE + name + (params ? '?' + qs(params) : ''), { cache: 'no-store' })
+      .catch(function () { var e = new Error('連不到 watcher（網路中斷或服務停止）'); throw e; })
+      .then(function (res) {
+        if (res.ok) return res.json();
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          throw new Error(body.detail || ('HTTP ' + res.status + (body.error ? ' ' + body.error : '')));
+        });
+      });
+  }
+
+  function stateHtml(kind, msg) { return '<div class="state-msg' + (kind === 'error' ? ' error' : '') + '">' + esc(msg) + '</div>'; }
+  function showState(prefix, kind, msg) {
+    document.getElementById(prefix + 'State').innerHTML = kind ? stateHtml(kind, msg) : '';
+    document.getElementById(prefix + 'Content').style.display = kind ? 'none' : '';
+  }
+
+  function destroyChart(id) { if (charts[id]) { charts[id].destroy(); delete charts[id]; } }
+
+  // 各區塊只渲染最後一次請求的回應：篩選或自動更新造成請求重疊時，較晚回來的舊回應直接丟棄
+  var reqSeq = {};
+  function track(key) {
+    var n = reqSeq[key] = (reqSeq[key] || 0) + 1;
+    return function () { return reqSeq[key] === n; };
+  }
+
+  // =========================================================================
+  // 篩選：預設區間以「現在」往回推；自訂日期為台北日界 [起日 00:00, 迄日隔天 00:00)
+  // =========================================================================
+
+  function currentRange() {
+    var f = state.filters;
+    if (f.range !== 'custom') {
+      var now = Date.now();
+      return { from: toIso(now - PRESETS[f.range] * 1000), to: toIso(now) };
+    }
+    var from = new Date(f.from + 'T00:00:00+08:00').getTime();
+    var to = new Date(f.to + 'T00:00:00+08:00').getTime() + 86400000;
+    return { from: toIso(from), to: toIso(to) };
+  }
+
+  function readFilters() {
+    var range = document.getElementById('fRange').value;
+    var from = document.getElementById('fFrom').value, to = document.getElementById('fTo').value;
+    if (range === 'custom') {
+      if (!from || !to) return '請選擇起訖日期';
+      if (from > to) return '起日不可晚於迄日';
+      var days = (new Date(to) - new Date(from)) / 86400000 + 1;
+      if (days > state.retentionDays) return '區間不可超過保留期 ' + state.retentionDays + ' 天';
+    }
+    state.filters = { range: range, from: from, to: to,
+      target: document.getElementById('fTarget').value, outcome: document.getElementById('fOutcome').value };
+    return null;
+  }
+
+  function onRangeChange() {
+    var custom = document.getElementById('fRange').value === 'custom';
+    ['fFrom', 'fTo'].forEach(function (id) { document.getElementById(id).disabled = !custom; });
+    if (custom && !document.getElementById('fFrom').value) {
+      document.getElementById('fFrom').value = tpeToday(-6);
+      document.getElementById('fTo').value = tpeToday(0);
+    }
+  }
+
+  function applyFilters() {
+    var err = readFilters();
+    if (err) { showErrorBanner(err); return; }
+    clearErrorBanner();
+    state.dirty = { summary: true, results: true, incidents: true };
+    resetResultsPaging();
+    loadActiveTab();
+  }
+
+  function showErrorBanner(msg) { var el = document.getElementById('errorBanner'); el.textContent = msg; el.style.display = 'block'; }
+  function clearErrorBanner() { document.getElementById('errorBanner').style.display = 'none'; }
+
+  // =========================================================================
+  // 現況卡（overview）：不受區間影響；失敗時以頂部橫幅提示，不影響其他區塊
+  // =========================================================================
+
+  function loadOverview() {
+    return apiFetch('overview').then(function (d) {
+      state.retentionDays = d.retentionDays;
+      document.getElementById('rangeHint').textContent = '預設區間每 30 秒自動更新；自訂日期不自動更新。最長 ' +
+        d.retentionDays + ' 天（紀錄保留期）。';
+      document.getElementById('statusState').innerHTML = '';
+      document.getElementById('sharedHint').style.display = d.sharedEntryHint ? 'block' : 'none';
+      fillTargetOptions(d.cards);
+      document.getElementById('statusGrid').innerHTML = d.cards.map(function (c) {
+        return '<div class="status-card c-' + esc(c.status) + '"><h3><span>' + esc(c.label) + '</span>' +
+          '<span class="st st-' + esc(c.status) + '">' + esc(c.status) + '</span></h3>' +
+          '<div>最後檢查：' + esc(fmtTime(c.startedAt)) + '</div>' +
+          '<div>耗時：' + esc(c.durationMs == null ? '—' : c.durationMs + ' ms') + '　週期：' + c.intervalSec + ' 秒</div>' +
+          (c.reason ? '<div class="reason">原因：' + esc(c.reason) + '</div>' : '') +
+          (c.summary ? '<div class="meta">' + esc(c.summary) + '</div>' : '') + '</div>';
+      }).join('');
+    }).catch(function (e) {
+      document.getElementById('statusState').innerHTML = stateHtml('error', '現況載入失敗：' + e.message);
+    });
+  }
+
+  function fillTargetOptions(cards) {
+    var sel = document.getElementById('fTarget');
+    if (sel.options.length > 1) return;
+    cards.forEach(function (c) {
+      var o = document.createElement('option'); o.value = c.target; o.textContent = c.label; sel.appendChild(o);
+    });
+  }
+
+  // =========================================================================
+  // 統計分頁：summary（KPI＋各對象表）與 history（趨勢圖）各自載入，失敗不連坐
+  // =========================================================================
+
+  // silent：自動更新時不先清成「載入中」，避免畫面每 30 秒閃動
+  function loadSummaryTab(silent) {
+    var r = currentRange();
+    if (!silent) { showState('summary', 'loading', '載入中…'); showState('history', 'loading', '載入中…'); }
+    var cur1 = track('summary'), cur2 = track('history');
+    var p1 = apiFetch('summary', r).then(function (d) { return cur1() ? renderSummary(d) : null; }).catch(function (e) {
+      if (!cur1()) return null;
+      showState('summary', 'error', '統計載入失敗：' + e.message); return 'error';
+    });
+    var p2 = apiFetch('history', r).then(function (d) { if (cur2()) renderHistory(d); }).catch(function (e) {
+      if (cur2()) showState('history', 'error', '趨勢載入失敗：' + e.message);
+    });
+    return Promise.all([p1, p2]).then(function (res) { if (res[0]) tourState.lastOutcome = res[0]; return res[0]; });
+  }
+
+  // 回傳導覽用的載入結果：'ok'／'empty'
+  function renderSummary(d) {
+    var rows = d.targets.filter(function (t) { return !state.filters.target || t.target === state.filters.target; });
+    var checks = 0, fails = 0, incidents = 0, durSum = 0, maxMs = null;
+    rows.forEach(function (t) {
+      checks += t.checks; fails += t.fails; incidents += t.incidents;
+      if (t.checks) durSum += t.avgMs * t.checks;
+      if (t.maxMs != null && (maxMs == null || t.maxMs > maxMs)) maxMs = t.maxMs;
+    });
+    if (!checks && !incidents) { showState('summary', 'empty', '此區間查無資料'); return 'empty'; }
+    var rate = checks ? 100 * (checks - fails) / checks : null;
+    var rateCls = rate == null ? '' : rate >= 99 ? 'ok' : rate >= 95 ? 'warn' : 'danger';
+    document.getElementById('kpiGrid').innerHTML =
+      kpi('', '檢查數', checks.toLocaleString(), '區間內的檢查次數，含成功與失敗。') +
+      kpi(fails ? 'danger' : 'ok', '失敗數', fails.toLocaleString(), '判定失敗的檢查次數（含逾時、連線失敗與內容不符）。單次失敗不等於故障，連續 3 次才開事故。') +
+      kpi(rateCls, '成功率', fmtRate(rate), '成功檢查數／檢查數。以抽樣檢查計，watcher 停機期間沒有樣本，不等同 SLA 可用率；檢查數 0 顯示 N/A。') +
+      kpi(incidents ? 'danger' : 'ok', '事故數', incidents, '首次失敗落在區間內的事故數（連續 3 次失敗才成立）。') +
+      kpi('', '平均耗時', fmtMs(checks ? Math.round(durSum / checks) : null), '各次檢查耗時的平均，含失敗檢查。') +
+      kpi('', '最大耗時', fmtMs(maxMs), '區間內單次檢查的最大耗時；逾時上限 10 秒。');
+    document.getElementById('kpiScope').textContent = '口徑：' + (state.filters.target ? '對象「' + rows[0].label + '」' : '全部對象合計') +
+      '，' + fmtTime(d.from) + ' ～ ' + fmtTime(d.to) + '（不含迄）';
+    document.getElementById('targetRows').innerHTML = rows.map(function (t) {
+      return '<tr><td>' + esc(t.label) + '</td><td class="num">' + t.checks.toLocaleString() + '</td><td class="num">' +
+        t.fails.toLocaleString() + '</td><td class="num">' + fmtRate(t.successRate) + '</td><td class="num">' +
+        fmtMs(t.avgMs) + '</td><td class="num">' + fmtMs(t.maxMs) + '</td><td class="num">' + t.incidents + '</td></tr>';
+    }).join('');
+    showState('summary', null);
+    return 'ok';
+  }
+
+  function kpi(cls, label, value, help) {
+    return '<div class="kpi ' + cls + '"><div class="label">' + esc(label) +
+      '<span class="help-ic" data-help="' + esc(help) + '">?</span></div><div class="value">' + esc(value) + '</div></div>';
+  }
+
+  // 桶以起點時間為標籤；無資料的桶填 null，折線在此斷開（不可跨無資料區間直連）
+  function renderHistory(d) {
+    var startMs = new Date(d.from).getTime();
+    var labels = [];
+    for (var i = 0; i < d.buckets; i++) labels.push(fmtTime(toIso(startMs + i * d.stepSec * 1000)).slice(5, 16));
+    var targets = d.targets.filter(function (t) { return !state.filters.target || t.target === state.filters.target; });
+    if (!targets.some(function (t) { return t.points.length; })) { showState('history', 'empty', '此區間查無趨勢資料'); return; }
+    showState('history', null);
+    var rateSets = [], durSets = [], detail = {};
+    targets.forEach(function (t) {
+      var rate = new Array(d.buckets).fill(null), dur = new Array(d.buckets).fill(null);
+      detail[t.label] = {};
+      t.points.forEach(function (p) {
+        rate[p.i] = Math.round(10000 * (p.n - p.fails) / p.n) / 100;
+        dur[p.i] = p.avgMs;
+        detail[t.label][p.i] = p;
+      });
+      var color = TARGET_COLORS[t.target] || '#555';
+      var base = { label: t.label, borderColor: color, backgroundColor: color + '33', pointRadius: 0, borderWidth: 1.5, spanGaps: false };
+      rateSets.push(Object.assign({ data: rate }, base));
+      durSets.push(Object.assign({ data: dur }, base));
+    });
+    var tooltip = { callbacks: { afterLabel: function (item) {
+      var p = detail[item.dataset.label][item.dataIndex];
+      return p ? '檢查 ' + p.n + ' 次，失敗 ' + p.fails + ' 次' : '';
+    } } };
+    var common = { responsive: true, animation: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: { ticks: { maxTicksLimit: 8, maxRotation: 0 } } }, plugins: { tooltip: tooltip } };
+    destroyChart('rateChart');
+    charts.rateChart = new Chart(document.getElementById('rateChart'), { type: 'line', data: { labels: labels, datasets: rateSets },
+      options: Object.assign({}, common, { scales: Object.assign({}, common.scales, { y: { min: 0, max: 100, ticks: { callback: function (v) { return v + '%'; } } } }) }) });
+    destroyChart('durChart');
+    charts.durChart = new Chart(document.getElementById('durChart'), { type: 'line', data: { labels: labels, datasets: durSets },
+      options: Object.assign({}, common, { scales: Object.assign({}, common.scales, { y: { beginAtZero: true, ticks: { callback: function (v) { return v + ' ms'; } } } }) }) });
+  }
+
+  // =========================================================================
+  // 檢查記錄分頁：id 游標分頁，只能往較舊翻或回第一頁
+  // =========================================================================
+
+  function resetResultsPaging() { state.results = newPaging(); }
+
+  function loadResultsTab(silent) {
+    var pg = state.results;
+    if (pg.page === 1) { var r = currentRange(); pg.range = { from: r.from, to: r.to, target: state.filters.target, outcome: state.filters.outcome }; }
+    if (!silent) showState('results', 'loading', '載入中…');
+    return loadPage('results', pg, pg.range, 'resultRows', resultRow, '此區間查無檢查記錄', '檢查記錄載入失敗：');
+  }
+
+  // 共用游標分頁渲染：第 1 頁無資料顯示空狀態；後續頁無資料仍保留表格與「回第一頁」
+  function loadPage(prefix, pg, params, rowsId, rowFn, emptyMsg, errPrefix) {
+    var cur = track(prefix);
+    var ids = { results: ['nextPageBtn', 'firstPageBtn', 'resultsPageInfo'], dd: ['ddNextBtn', 'ddFirstBtn', 'ddPageInfo'] }[prefix];
+    return apiFetch('results', Object.assign({ cursor: pg.cursor }, params)).then(function (d) {
+      if (!cur()) return;
+      if (!d.items.length && pg.page === 1) { showState(prefix, 'empty', emptyMsg); return; }
+      document.getElementById(rowsId).innerHTML = d.items.length ? d.items.map(rowFn).join('')
+        : '<tr><td colspan="7" class="state-msg">沒有更舊的紀錄</td></tr>';
+      pg.next = d.nextCursor;
+      document.getElementById(ids[0]).disabled = !d.nextCursor;
+      document.getElementById(ids[1]).disabled = pg.page === 1;
+      document.getElementById(ids[2]).textContent = '第 ' + pg.page + ' 頁，新到舊，每頁 50 筆';
+      showState(prefix, null);
+    }).catch(function (e) { if (cur()) showState(prefix, 'error', errPrefix + e.message); });
+  }
+
+  function resultRow(it, withTarget) {
+    return '<tr class="' + (it.ok ? '' : 'row-error') + '"><td>' + esc(fmtTime(it.startedAt)) + '</td>' +
+      (withTarget === false ? '' : '<td>' + esc(it.label) + '</td>') +
+      '<td class="res">' + (it.ok ? '成功' : '失敗') + '</td><td class="num">' + it.durationMs.toLocaleString() + ' ms</td>' +
+      '<td class="num">' + esc(it.httpStatus == null ? '—' : it.httpStatus) + '</td>' +
+      '<td class="wrap">' + esc(it.reason || '—') + '</td><td class="wrap">' + esc(it.summary || '') + '</td></tr>';
+  }
+
+  // =========================================================================
+  // 事故分頁＋下鑽：點事故列，列出該事故期間該對象的檢查記錄
+  // =========================================================================
+
+  var incidentCache = {};
+
+  function loadIncidentsTab(silent) {
+    var r = currentRange();
+    if (!silent) showState('incidents', 'loading', '載入中…');
+    var cur = track('incidents');
+    return apiFetch('incidents', { from: r.from, to: r.to, target: state.filters.target }).then(function (d) {
+      if (!cur()) return;
+      if (!d.items.length) { showState('incidents', 'empty', '此區間沒有事故'); return; }
+      incidentCache = {};
+      document.getElementById('incidentRows').innerHTML = d.items.map(function (i) {
+        incidentCache[i.id] = i;
+        return '<tr class="row-clickable" data-incident="' + i.id + '"><td>' + i.id + '</td><td>' + esc(i.label) + '</td>' +
+          '<td>' + esc(fmtTime(i.firstFailAt)) + '</td><td>' + esc(fmtDuration(i.durationSec)) + (i.recoveredAt ? '' : '（持續中）') +
+          '</td><td>' + esc(fmtTime(i.recoveredAt)) + '</td><td>' + esc(i.lastError || '—') + '</td>' +
+          '<td class="wrap">' + esc(i.downMail) + '</td><td class="wrap">' + esc(i.upMail) + '</td></tr>';
+      }).join('');
+      document.getElementById('incidentsNote').textContent = (d.truncated ? '只列最新 200 筆。' : '') + '點任一列可下鑽該事故期間的檢查記錄。';
+      showState('incidents', null);
+    }).catch(function (e) { if (cur()) showState('incidents', 'error', '事故載入失敗：' + e.message); });
+  }
+
+  // 下鑽區間：首次失敗至恢復（含恢復該次）；未恢復至現在；超過保留期時只取最後一段
+  function openDrilldown(id) {
+    var i = incidentCache[id];
+    if (!i) return;
+    var to = i.recoveredAt ? new Date(i.recoveredAt).getTime() + 1000 : Date.now();
+    var from = Math.max(new Date(i.firstFailAt).getTime(), to - state.retentionDays * 86400000);
+    document.getElementById('ddTitle').textContent = '事故 #' + i.id + '：' + i.label;
+    document.getElementById('ddMeta').innerHTML = '首次失敗 ' + esc(fmtTime(i.firstFailAt)) + '　確認 ' + esc(fmtTime(i.confirmedAt)) +
+      '　恢復 ' + esc(fmtTime(i.recoveredAt)) + '　最後錯誤 ' + esc(i.lastError || '—') + '<br>以下為此期間的檢查記錄';
+    document.getElementById('drilldownOverlay').classList.add('active');
+    state.drill = newPaging();
+    state.drill.range = { from: toIso(from), to: toIso(to), target: i.target };
+    loadDrillPage();
+  }
+
+  function loadDrillPage() {
+    showState('dd', 'loading', '載入中…');
+    loadPage('dd', state.drill, state.drill.range, 'ddRows', function (it) { return resultRow(it, false); },
+      '此期間的檢查記錄已超過保留期被清除', '載入失敗：');
+  }
+
+  function closeDrilldown() { document.getElementById('drilldownOverlay').classList.remove('active'); }
+
+  // =========================================================================
+  // 分頁切換、自動更新、說明氣泡、初始化
+  // =========================================================================
+
+  var LOADERS = { summary: loadSummaryTab, results: loadResultsTab, incidents: loadIncidentsTab };
+
+  function loadActiveTab(silent) {
+    var tab = state.activeTab;
+    state.dirty[tab] = false;
+    return LOADERS[tab](silent);
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll('.tab-btn').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === tab); });
+    document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.toggle('active', p.id === 'panel-' + tab); });
+    if (state.dirty[tab]) return loadActiveTab();
+    return Promise.resolve();
+  }
+
+  // 預設區間每 30 秒滑動重查；導覽或下鑽開啟時、檢查記錄翻到第 2 頁以後不重查目前分頁，避免畫面跳動
+  function autoRefresh() {
+    if (tourState.open) return;
+    loadOverview();
+    if (state.filters.range === 'custom') return;
+    state.dirty = { summary: true, results: true, incidents: true };
+    var busy = document.getElementById('drilldownOverlay').classList.contains('active') ||
+      (state.activeTab === 'results' && state.results.page > 1);
+    if (!busy) loadActiveTab(true);
+  }
+
+  function initHelpIcons() {
+    var pop = document.getElementById('helpPopover');
+    document.addEventListener('click', function (e) {
+      var ic = e.target.closest ? e.target.closest('.help-ic') : null;
+      if (ic) {
+        e.stopPropagation();
+        if (pop.style.display === 'block' && pop._owner === ic) { pop.style.display = 'none'; return; }
+        pop._owner = ic;
+        pop.textContent = ic.getAttribute('data-help') || '';
+        pop.style.display = 'block';
+        var r = ic.getBoundingClientRect();
+        var maxLeft = window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 12;
+        pop.style.top = (r.bottom + window.scrollY + 6) + 'px';
+        pop.style.left = Math.max(window.scrollX + 8, Math.min(r.left + window.scrollX, maxLeft)) + 'px';
+      } else if (!pop.contains(e.target)) {
+        pop.style.display = 'none';
+      }
+    });
+  }
+
+  function init() {
+    initHelpIcons();
+    document.getElementById('fRange').addEventListener('change', onRangeChange);
+    document.getElementById('applyBtn').addEventListener('click', applyFilters);
+    document.querySelectorAll('.tab-btn').forEach(function (b) {
+      b.addEventListener('click', function () { switchTab(b.getAttribute('data-tab')); });
+    });
+    document.getElementById('nextPageBtn').addEventListener('click', function () {
+      state.results.cursor = state.results.next; state.results.page++; loadResultsTab();
+    });
+    document.getElementById('firstPageBtn').addEventListener('click', function () { resetResultsPaging(); loadResultsTab(); });
+    document.getElementById('ddNextBtn').addEventListener('click', function () {
+      state.drill.cursor = state.drill.next; state.drill.page++; loadDrillPage();
+    });
+    document.getElementById('ddFirstBtn').addEventListener('click', function () {
+      state.drill.cursor = null; state.drill.next = null; state.drill.page = 1; loadDrillPage();
+    });
+    document.getElementById('incidentRows').addEventListener('click', function (e) {
+      var tr = e.target.closest('tr[data-incident]');
+      if (tr) openDrilldown(tr.getAttribute('data-incident'));
+    });
+    document.getElementById('ddCloseBtn').addEventListener('click', closeDrilldown);
+    document.getElementById('drilldownOverlay').addEventListener('click', function (e) { if (e.target.id === 'drilldownOverlay') closeDrilldown(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !tourState.open) closeDrilldown(); });
+    document.getElementById('tourReplayBtn').addEventListener('click', tourStart);
+
+    // 先拿保留天數與對象清單，再載統計；統計結果決定首次導覽是否自動播放
+    loadOverview().then(function () {
+      return loadActiveTab();
+    }).then(function (outcome) { tourOnSummaryOutcome(outcome || 'error'); });
+    window.setInterval(autoRefresh, REFRESH_MS);
+  }
+
+  // =========================================================================
+  // 首次使用導覽：spotlight 遮罩＋分步驟卡片（引擎沿用 p6 報表 Dashboard）
+  // 錨點為 data-tour-id；文案一律固定字面，不內插 API 值。
+  // =========================================================================
+
+  var TOUR_VERSION = 1; // 只在步驟內容／流程實質改變時才升版
+  var TOUR_KEY = 'hes_proxy_watcher_tour_v' + TOUR_VERSION;
+  var tourState = {
+    open: false, idx: 0, steps: null, lastOutcome: 'unknown', autoPlayAttempted: false,
+    originalTab: null, originalScrollX: 0, originalScrollY: 0, listenersBound: false,
+    currentEl: null, repositionScheduled: false
+  };
+
+  // 本地儲存可能被封鎖（隱私模式／企業政策），讀寫失敗只放棄記憶
+  function tourReadSeen() { try { return !!localStorage.getItem(TOUR_KEY); } catch (e) { return false; } }
+  function tourMarkSeen() { try { localStorage.setItem(TOUR_KEY, '1'); } catch (e) { /* 忽略 */ } }
+
+  function tourIntroBody(outcome) {
+    if (outcome === 'error') {
+      return '<p>這頁監視 HES proxy 的 NiFi、後端、前端與登入。</p>' +
+        '<p><strong>目前統計資料載入失敗</strong>，畫面上的統計與圖表尚未渲染。</p>' +
+        '<p style="color:#666; font-size:12px">導覽會在這裡結束；請稍後重新整理頁面再試。</p>';
+    }
+    if (outcome === 'empty') {
+      return '<p>這頁監視 HES proxy 的 NiFi、後端、前端與登入。</p>' +
+        '<p><strong>目前區間查無資料</strong>（剛啟動或篩選區間內沒有檢查），因此看不到統計與圖表。</p>' +
+        '<p style="color:#666; font-size:12px">導覽會在這裡結束；有資料後可再按右上角「導覽」重看完整流程。</p>';
+    }
+    return '<p>這頁監視 HES proxy 的 <strong>NiFi、後端、前端與登入</strong>：上方是即時現況，下方是依區間的統計、檢查記錄與事故。</p>' +
+      '<p>連續 3 次失敗才成立事故並寄故障信，故障中連續 2 次成功才恢復並寄恢復信。</p>' +
+      '<p style="color:#666; font-size:13px">接下來依序介紹現況卡、篩選列、統計卡、趨勢圖、檢查記錄與事故，共 8 步。</p>';
+  }
+
+  var TOUR_STEP_DEFS = [
+    { id: 'intro', target: null, title: '🧭 歡迎使用 hes-proxy-watcher', body: function () { return tourIntroBody(tourState.lastOutcome); } },
+    { id: 'cards', target: '[data-tour-id="cards"]', title: '② 現況卡',
+      body: '<p>每個對象一張卡，<strong>不受區間篩選影響</strong>，每 30 秒更新。</p>' +
+        '<p>狀態依序判定：超過 2 個週期沒有結果為<strong>未知</strong>；有進行中事故為<strong>故障</strong>；' +
+        '最新一次失敗但還沒達到確認次數為<strong>待確認</strong>；其餘為<strong>正常</strong>。</p>' +
+        '<div class="tip-msg">後端、前端、登入有兩項以上經同一入口失敗時，頂部會出現「疑似共用入口或路徑故障」提示，先查入口或網路。</div>' },
+    { id: 'filters', target: '[data-tour-id="filters"]', title: '③ 篩選列',
+      body: '<p>選<strong>區間</strong>（近 24 小時、7 天、30 天或自訂日期）與<strong>對象</strong>，按「套用篩選」後目前分頁立刻重查，其他分頁切過去時才重查。</p>' +
+        '<p>預設區間每 30 秒自動往前滑動；自訂日期不自動更新。「檢查結果」只影響檢查記錄分頁。</p>' },
+    { id: 'kpis', target: '[data-tour-id="kpis"]', title: '④ 統計卡',
+      body: '<p>區間內的<strong>檢查數、失敗數、成功率、事故數與耗時</strong>，對象選「全部」時為合計；下方表格列出各對象。</p>' +
+        '<p>成功率以抽樣檢查計，watcher 停機期間沒有樣本，<strong>不等同 SLA 可用率</strong>。每張卡的「?」說明口徑。</p>' },
+    { id: 'trend', target: '[data-tour-id="trend"]', title: '⑤ 趨勢圖',
+      body: '<p>依時間分桶的<strong>成功率</strong>與<strong>平均耗時</strong>，每個對象一條線；滑過可看該桶的檢查數與失敗數。</p>' +
+        '<p>線斷開的地方表示該時段<strong>沒有檢查紀錄</strong>，不是 0%。</p>' },
+    { id: 'results', target: '[data-tour-id="results-tab"]', title: '⑥ 檢查記錄',
+      beforeShow: function (next) { switchTab('results').then(next, next); },
+      body: '<p>逐筆列出區間內的檢查，失敗列以紅底標示並附原因碼與摘要。</p>' +
+        '<p>新到舊排列，每頁 50 筆，只能「下一頁」往較舊翻或回第一頁。</p>' },
+    { id: 'incidents', target: '[data-tour-id="incidents-tab"]', title: '⑦ 事故與下鑽',
+      beforeShow: function (next) { switchTab('incidents').then(next, next); },
+      body: '<p>列出與區間重疊的事故，含持續時間與<strong>故障信、恢復信</strong>的寄送狀態；信未寄出時會顯示嘗試次數與最後錯誤。</p>' +
+        '<p>點任一列可<strong>下鑽</strong>該事故期間的檢查記錄（本步驟僅說明，不會開啟面板）。</p>' },
+    { id: 'replay', target: '[data-tour-id="replay"]', title: '⑧ 隨時可以重看導覽',
+      body: '<p>導覽看完了！之後想再看一次，按這個<strong>「導覽」</strong>按鈕即可重播。</p>' }
+  ];
+
+  // 錨點不存在或不可見時視為找不到，跳過該步驟
+  function tourResolveAnchor(selector) {
+    if (!selector) return null;
+    var el = document.querySelector(selector);
+    if (!el) return null;
+    var rect = el.getBoundingClientRect();
+    return rect.width === 0 && rect.height === 0 ? null : el;
+  }
+
+  function tourBuildOverlay() {
+    var overlay = document.getElementById('tourOverlay');
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.id = 'tourOverlay';
+    overlay.className = 'tour-overlay';
+    document.body.appendChild(overlay);
+    return overlay;
+  }
+
+  function tourRenderStep(idx) {
+    if (!tourState.open) return;
+    if (idx < 0) idx = 0;
+    if (idx >= tourState.steps.length) { tourEnd(true); return; }
+    tourState.idx = idx;
+    var step = tourState.steps[idx];
+    var proceed = function () {
+      if (!tourState.open) return;
+      var el = step.target ? tourResolveAnchor(step.target) : null;
+      if (step.target && !el) {
+        console.warn('[watcher-tour] 找不到導覽錨點，跳過步驟：' + step.id);
+        tourRenderStep(idx + 1);
+        return;
+      }
+      tourPaintStep(step, el, idx);
+    };
+    if (step.beforeShow) step.beforeShow(proceed); else proceed();
+  }
+
+  function tourPaintStep(step, el, idx) {
+    var overlay = tourBuildOverlay();
+    overlay.innerHTML = '';
+    tourState.currentEl = el;
+    var isLast = idx === tourState.steps.length - 1;
+    var card = document.createElement('div');
+    card.className = 'tour-card';
+    card.innerHTML =
+      '<h4><span class="badge-step">' + (idx + 1) + '/' + tourState.steps.length + '</span><span>' + step.title + '</span></h4>' +
+      '<div class="body">' + (typeof step.body === 'function' ? step.body() : step.body) + '</div>' +
+      '<div class="tour-actions">' +
+      '<span class="tour-progress">' + (isLast ? '看完囉' : ('進度 ' + (idx + 1) + ' / ' + tourState.steps.length)) + '</span>' +
+      '<button type="button" data-tour-action="skip">略過</button>' +
+      (idx > 0 ? '<button type="button" data-tour-action="prev">← 上一步</button>' : '') +
+      '<button type="button" class="primary" data-tour-action="next">' + (isLast ? '完成 ✓' : '下一步 →') + '</button></div>';
+    if (el) {
+      el.scrollIntoView({ behavior: 'auto', block: 'center' });
+      // 等兩個繪製週期，讓捲動與 sticky header 安定後再量座標
+      window.requestAnimationFrame(function () {
+        window.requestAnimationFrame(function () { tourPositionOnTarget(overlay, card, el, true); });
+      });
+    } else {
+      var bg = document.createElement('div');
+      bg.className = 'tour-overlay-bg';
+      overlay.appendChild(bg);
+      card.style.top = '50%';
+      card.style.left = '50%';
+      card.style.transform = 'translate(-50%, -50%)';
+      overlay.appendChild(card);
+      tourBindStepActions(card, idx);
+    }
+  }
+
+  // 首次繪製建 spotlight、掛卡片、綁按鈕；resize／scroll 重新定位時只更新座標
+  function tourPositionOnTarget(overlay, card, el, isInitialPaint) {
+    if (!tourState.open) return;
+    var r = el.getBoundingClientRect();
+    var spot = overlay.querySelector('.tour-spotlight');
+    if (!spot) {
+      spot = document.createElement('div');
+      spot.className = 'tour-spotlight';
+      overlay.appendChild(spot);
+    }
+    spot.style.top = (r.top - 6) + 'px';
+    spot.style.left = (r.left - 6) + 'px';
+    spot.style.width = (r.width + 12) + 'px';
+    spot.style.height = (r.height + 12) + 'px';
+    if (isInitialPaint) overlay.appendChild(card);
+    var cardW = card.offsetWidth || 540, cardH = card.offsetHeight || 320;
+    var top = r.bottom + 16;
+    if (top + cardH > window.innerHeight - 12) top = Math.max(12, r.top - cardH - 16);
+    var left = Math.max(20, Math.min(r.left, window.innerWidth - cardW - 20));
+    card.style.top = top + 'px';
+    card.style.left = left + 'px';
+    if (isInitialPaint) tourBindStepActions(card, tourState.idx);
+  }
+
+  function tourBindStepActions(card, idx) {
+    var isLast = idx === tourState.steps.length - 1;
+    var on = function (action, fn) { var b = card.querySelector('[data-tour-action="' + action + '"]'); if (b) b.addEventListener('click', fn); };
+    on('skip', function () { tourEnd(true); });
+    on('prev', function () { tourRenderStep(idx - 1); });
+    on('next', function () { if (isLast) tourEnd(true); else tourRenderStep(idx + 1); });
+  }
+
+  function tourScheduleReposition() {
+    if (!tourState.open || tourState.repositionScheduled) return;
+    tourState.repositionScheduled = true;
+    window.requestAnimationFrame(function () {
+      tourState.repositionScheduled = false;
+      var overlay = document.getElementById('tourOverlay');
+      var spot = overlay && overlay.querySelector('.tour-spotlight');
+      var card = overlay && overlay.querySelector('.tour-card');
+      if (!spot || !card || !tourState.currentEl || !document.body.contains(tourState.currentEl)) return;
+      tourPositionOnTarget(overlay, card, tourState.currentEl, false);
+    });
+  }
+
+  function tourKeydownHandler(e) { if (e.key === 'Escape' && tourState.open) tourEnd(true); }
+
+  function tourBindGlobalListeners(bind) {
+    if (tourState.listenersBound === bind) return;
+    tourState.listenersBound = bind;
+    var m = bind ? 'addEventListener' : 'removeEventListener';
+    window[m]('resize', tourScheduleReposition);
+    window[m]('scroll', tourScheduleReposition, true);
+    document[m]('keydown', tourKeydownHandler);
+  }
+
+  // 自動播放與「導覽」按鈕共用；錯誤或查無資料時只播第一步
+  function tourStart() {
+    if (tourState.open) return;
+    closeDrilldown();
+    tourState.originalTab = state.activeTab;
+    tourState.originalScrollX = window.scrollX;
+    tourState.originalScrollY = window.scrollY;
+    var degraded = tourState.lastOutcome === 'error' || tourState.lastOutcome === 'empty';
+    tourState.steps = degraded ? [TOUR_STEP_DEFS[0]] : TOUR_STEP_DEFS;
+    tourState.open = true;
+    tourBindGlobalListeners(true);
+    tourRenderStep(0);
+  }
+
+  // 結束時還原分頁與捲動位置；只播第一步的降級導覽不記已看過，資料正常後仍會自動播完整版
+  function tourEnd(markSeen) {
+    if (!tourState.open) return;
+    var wasDegraded = tourState.steps && tourState.steps.length === 1;
+    tourState.open = false;
+    tourBindGlobalListeners(false);
+    var overlay = document.getElementById('tourOverlay');
+    if (overlay) overlay.remove();
+    if (tourState.originalTab && state.activeTab !== tourState.originalTab) switchTab(tourState.originalTab);
+    window.scrollTo(tourState.originalScrollX, tourState.originalScrollY);
+    tourState.currentEl = null;
+    if (markSeen && !wasDegraded) tourMarkSeen();
+  }
+
+  // 只在第一次統計結果出爐時考慮自動播放；已看過或降級狀態不自動播放
+  function tourOnSummaryOutcome(outcome) {
+    tourState.lastOutcome = outcome;
+    if (tourState.autoPlayAttempted) return;
+    tourState.autoPlayAttempted = true;
+    if (tourReadSeen() || outcome !== 'ok') return;
+    tourStart();
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
+</script>
+</body>
+</html>
