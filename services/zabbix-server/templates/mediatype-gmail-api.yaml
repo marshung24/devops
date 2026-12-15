@@ -73,6 +73,7 @@ zabbix_export:
           operation_mode: RECOVERY
           subject: 'Resolved in {EVENT.DURATION}: {EVENT.NAME}'
           message: |
+            Problem started at {EVENT.TIME} on {EVENT.DATE}
             Problem has been resolved at {EVENT.RECOVERY.TIME} on {EVENT.RECOVERY.DATE}
             Problem name: {EVENT.NAME}
             Problem duration: {EVENT.DURATION}
