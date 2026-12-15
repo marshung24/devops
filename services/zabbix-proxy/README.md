@@ -5,7 +5,7 @@
 每台受管主機一份，兩個容器都用主機網路：
 
 - **proxy**（passive）：由中央每 60 秒連入取資料，中央連不到時資料存在本地 SQLite（預設保存 168 小時）；執行 API（HTTP）與 SQL（ODBC）項目。對中央開放 `ZBX_LISTENPORT`，只接受 `ZBX_SERVER_HOST` 來源與 PSK。
-- **agent2**：只聽 `127.0.0.1:10050` 給 proxy 取值；借主機 PID、UTS 命名空間，主機 `/` 唯讀掛在 `/hostfs`，採集主機 OS 指標與 Shell／Python 項目。不掛 docker socket、不用 privileged。
+- **agent2**：只聽 `127.0.0.1:10050` 給 proxy 取值；借主機 PID、UTS 命名空間，主機 `/` 唯讀掛在 `/hostfs`、主機 `/dev` 唯讀掛入（磁碟 I/O 用），採集主機 OS 指標與 Shell／Python 項目。不掛 docker socket、不用 privileged。
 
 映像在主機上建置：proxy 加 PostgreSQL、MariaDB ODBC 驅動，agent2 加 python3。
 

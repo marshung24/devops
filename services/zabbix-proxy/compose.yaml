@@ -54,6 +54,8 @@ services:
     volumes:
       # 主機根目錄唯讀；檔案系統項目以 /hostfs 開頭
       - /:/hostfs:ro
+      # 主機裝置唯讀：磁碟 I/O 發現要看到主機的區塊裝置
+      - /dev:/dev:ro
       # 主機專屬的 UserParameter 與腳本，放在同步目錄外，避免 install.sh 同步時被刪
       - ${ZBX_LOCAL_DIR:-../zabbix-proxy-local}:/etc/zabbix/zabbix_agentd.d:ro
     cpus: 0.5

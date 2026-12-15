@@ -35,7 +35,7 @@
 | 拉取週期 | **取資料 60 秒、下發設定 300 秒**（Server 的 `ZBX_PROXYDATAFREQUENCY`／`ZBX_PROXYCONFIGFREQUENCY`，全部 proxy 共用） | 預設 1／10 秒：取資料與設定也接近每秒一次 |
 | 中央入口 | **只有網頁與 API 走 traefik**；Server 不開 port | traefik TCP router 轉 10051：passive 模式 Server 只連出，不需入口；加密由 PSK 負責 |
 | 網頁存取 | **Host 只列內網網域，`ClientIP` 限私有網段與 NetBird（100.64.0.0/10）**；登入由 Zabbix 帳號負責 | 開外網：監控資料與主機清冊屬內部資訊 |
-| agent2 執行方式 | **容器，借主機網路、PID、UTS，主機 `/` 唯讀掛在 `/hostfs`** | 主機直接安裝：不走 Compose 與 `install.sh`。容器內取不到主機值的項目由自訂範本補正（見〈5. 風險〉），補不了時改主機安裝 |
+| agent2 執行方式 | **容器，借主機網路、PID、UTS，主機 `/` 唯讀掛在 `/hostfs`、主機 `/dev` 唯讀掛入** | 主機直接安裝：不走 Compose 與 `install.sh`。容器內取不到主機值的項目由自訂範本補正（見〈5. 風險〉），補不了時改主機安裝 |
 | 自定義腳本放置 | **主機專屬目錄（服務目錄外）唯讀掛入 agent2** | 放服務目錄：`install.sh` 的 `rsync --delete` 會刪掉；進版控會帶入實際位址 |
 
 ## 4. 契約
