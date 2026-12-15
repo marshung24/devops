@@ -69,7 +69,7 @@
 
 ### 告警信
 
-中央設 Email 媒體類型與一個觸發動作：問題嚴重度 ≥ 警告時，問題開始與結束各寄一封；寄送失敗在 Reports › Action log 可見。寄信帳號與密碼只存在中央資料庫，不進版控。
+中央匯入 `Gmail API` webhook 媒體類型（經 Gmail API OAuth 寄信，免應用程式密碼；中央需能連 Google API）與一個觸發動作：問題嚴重度 ≥ 警告時，問題開始與結束各寄一封；寄送失敗在 Reports › Action log 可見。OAuth 憑證放中央的 Secret 全域巨集，不進版控。
 
 ## 5. 風險與回復
 

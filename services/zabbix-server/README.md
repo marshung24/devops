@@ -2,7 +2,7 @@
 
 > 何時讀：要部署中央、首次設定（改密碼、告警信、註冊受管主機）、匯入範本或排查時。要知道架構、選案與契約，讀 [docs/zabbix/README.md](../../docs/zabbix/README.md)；受管端部署讀 [services/zabbix-proxy/README.md](../zabbix-proxy/README.md)。
 
-PostgreSQL＋Zabbix Server＋網頁三個容器。網頁經主機共用 Traefik 提供 `https://<ZABBIX_DOMAIN>`（只限 LAN／NetBird 來源）；Server 只主動連出到各受管主機的 proxy 與寄信伺服器，不 publish port。
+PostgreSQL＋Zabbix Server＋網頁三個容器。網頁經主機共用 Traefik 提供 `https://<ZABBIX_DOMAIN>`（只限 LAN／NetBird 來源）；Server 只主動連出到各受管主機的 proxy 與 Google API（寄告警信），不 publish port。
 
 ## 前提
 
@@ -27,10 +27,11 @@ tools/run.sh up zabbix-server <ssh 主機>
 
 1. **改預設密碼**：以 `Admin`／`zabbix` 登入，User settings › Profile › Change password 立即改掉。改完以舊密碼登入須失敗。
 2. **告警信**：
-   - Alerts › Media types › Email：填 SMTP 伺服器、port、加密方式、帳號與密碼。Gmail 帳號填 `smtp.gmail.com`、587、STARTTLS，密碼用應用程式密碼（帳號需開兩步驟驗證）。用 Test 寄一封確認。
+   - Alerts › Media types › Import：匯入 `templates/mediatype-gmail-api.yaml`，建立媒體類型 `Gmail API`（webhook，經 Gmail API 寄信，不需應用程式密碼）。
+   - Administration › Macros：建三個 Secret text 全域巨集 `{$GMAIL.CLIENT_ID}`、`{$GMAIL.CLIENT_SECRET}`、`{$GMAIL.REFRESH_TOKEN}`，值取自寄信帳號的 OAuth 憑證（範圍需含 `gmail.compose` 或 `gmail.send`）。中央須能連 `oauth2.googleapis.com`、`gmail.googleapis.com`。
    - Users › User groups：建通知用群組（例：`Notify`），Frontend access 設 Disabled，Host permissions 對受管主機所在的主機群組（例：`Linux servers`）給 Read。Zabbix 只寄信給對該主機有讀取權限的使用者，少了這步動作照樣觸發但不會寄出。
-   - Users › Users：建通知用使用者（例：`notify`），群組選上一步的群組、Role 選 User role，Media 加 Email，收件人填收件清單，嚴重度全勾。
-   - Alerts › Actions › Trigger actions：建動作，條件「Trigger severity ≥ Warning」；Operations 寄給上述使用者（Email），Recovery operations 同樣寄一次。訊息沿用 Email 媒體類型的預設範本。
+   - Users › Users：建通知用使用者（例：`notify`），群組選上一步的群組、Role 選 User role，Media 選 `Gmail API`，每位收件人加一筆，嚴重度全勾。
+   - Alerts › Actions › Trigger actions：建動作，條件「Trigger severity ≥ Warning」；Operations 以 `Gmail API` 寄給上述使用者，Recovery operations 同樣寄一次。訊息用媒體類型內建範本。
 3. **匯入常用範本**：見〈常用範本〉。
 4. **註冊受管主機**：每台受管主機部署 zabbix-proxy 後，見〈註冊受管主機〉。
 
@@ -79,4 +80,4 @@ tools/run.sh up zabbix-server <ssh 主機>
 |---|---|
 | 網頁 404 | 來源不在私有網段或 NetBird；`ZABBIX_DOMAIN` 與瀏覽器網址不同；traefik 未啟動 |
 | proxy 的 Last seen 不更新 | 本主機連不到受管主機 proxy port（受管端 README〈連通測試〉）；PSK 身分或金鑰兩邊不一致；受管端 `ZBX_SERVER_HOST` 沒列本主機的來源位址（受管端 log 有 `connection from ... rejected`） |
-| 信沒寄出 | Reports › Action log 看失敗原因；Media types › Email › Test |
+| 信沒寄出 | Reports › Action log 看失敗原因：`oauth2.googleapis.com ... HTTP 400` 多為 refresh token 失效或被撤銷，需重新授權後更新 `{$GMAIL.REFRESH_TOKEN}`；`gmail.googleapis.com ... HTTP 403` 為授權範圍不足 |
