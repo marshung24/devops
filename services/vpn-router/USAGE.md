@@ -103,6 +103,7 @@ netbird status
 
 - **只轉送必要流量**：只有公司指定的網段經 NetBird（實際網段可用 `netbird networks list` 查），其他上網照舊走當地網路。
 - **連轉送主機上的服務**：直接用轉送主機 IP（`192.168.1.21`）加 port。
+- **用名稱連其他 NetBird 裝置**：連上 NetBird 時可用 `<裝置名>.nb.lan`（裝置名見 `netbird status -d`）；未連 NetBird 時（含在公司內）無法使用。
 - **定期重新登入**：登入有效期限到了，NetBird 會要求重新登入。
 - **回到公司內**：請中斷 NetBird（選單的 Disconnect，或執行 `netbird down`）。
 - **當地網路與公司 LAN 同網段**：可能連不到公司 LAN，請洽 IT 管理者。

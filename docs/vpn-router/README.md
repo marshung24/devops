@@ -69,6 +69,7 @@ LAN 筆電 ──DHCP Option 121──→ 轉送主機 ──→ 專線 ──�
 - **發布網段**：在 Dashboard 設定，不在 `.env`；只發布目標網段與 LAN（例：`10.10.0.0/16` 與 `192.168.1.0/24`），其餘走當地網路；🚫 不開 exit node、不發布其他網段。
 - **routing peer**：只有轉送主機，**開 masquerade**（目的端沒有回 NetBird 網段的路由，回程靠它）。
 - **權限**：只允許群組 `Remote-Users`，不保留預設全互通 policy。遠端連轉送主機上容器的 mapping port 用 `<HOST_LAN_IP>:<port>`。
+- **peer DNS 網域**：`nb.lan`（Dashboard 設定），peer 名稱為 `<peer 名稱>.nb.lan`、解析到 NetBird IP；**只供已連 NetBird 的裝置互連**（LAN DNS 不認得、LAN 也無 NetBird IP 路由），LAN 與 NetBird 通用的名稱改用共用反向代理的內網網域。只佔一個子網域：NetBird 會接手該網域的查詢，🚫 不用真實網域、單層 TLD（如 `lan`、`internal`）或 `.local`。改網域時所有 peer 名稱跟著變，client 需重連才生效。
 
 ### 使用者說明頁
 

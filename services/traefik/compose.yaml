@@ -50,7 +50,7 @@ services:
       - letsencrypt:/letsencrypt
     restart: unless-stopped
 
-  # 說明頁：把 USAGE.md 渲染成網頁，給想接入的人看；只限私有網段與 NetBird（100.64.0.0/10）來源，不對網際網路公開
+  # 說明頁：把 USAGE.md 渲染成網頁，給想接入的人看；只限私有網段與 VPN 網段（例：100.64.0.0/10）來源，不對網際網路公開
   # 兼作內部來源的預設頁：全匹配且優先序 -1，接入方設優先序 1 也優先；來源限制寫在規則內，其他來源不匹配，走 Traefik 預設回應
   guide:
     build:
