@@ -19,8 +19,8 @@
 | 多主機 | **每台獨立 Traefik**，同一份 compose，差異放各主機 `.env` | Swarm overlay 共用單一入口：服務要改 stack、需 registry，且入口主機成單點；入口主機以 file provider 轉送：路由不能靠 label 自助接入 |
 | 對外入口 | **主機 port 由 `TRAEFIK_PUBLIC_PORT` 設定**，預設 443；主機 443 被既有服務佔用時改用其他 port（如 8443），由防火牆把外部 443 轉進來。主機 443 上另有前置代理（如 nginx）依 SNI 轉入時（前置代理設定與憑證同步不屬本 repo），網址可不帶 port，由 `TRAEFIK_URL_PORT` 告知說明頁；前置代理應只放行私有網段（含主機上的容器） | 搶用主機 80/443：會影響既有服務 |
 | HTTP 入口 | **`web` entrypoint（:80），主機 port 由 `TRAEFIK_HTTP_PORT` 設定，不跳轉 HTTPS**；留空時只綁 loopback，等同不開放 | 主機 80 被既有服務佔用時強用 80：影響既有服務；跳轉 HTTPS：HTTP 要能直接使用 |
-| 內外網區隔 | **以 hostname 控制**：服務只寫內網名稱，不做來源或入口隔離；僅用於開發測試，安全與保密等級低，接受此風險 | 外網專用 entrypoint：防火牆與 DNS 都無法把同一網域的內外網流量分開；`ipAllowList` 放行公網 IP：DDNS 下要自動更新，維運成本高 |
-| 根網域 | **兩組**：`TRAEFIK_BASE_DOMAIN`（對外）、`TRAEFIK_LAN_DOMAIN`（內網，DNS 指該主機 LAN IP），皆由 `.env` 設定；每個 router 同時列兩者。只支援內網的主機 `TRAEFIK_BASE_DOMAIN` 留空，router 只列內網網域 | 只用對外網域：路由器不支援 NAT loopback 時 LAN 內連不到 |
+| 內外網區隔 | **預設以 hostname 控制**：服務只寫內網名稱，不做來源或入口隔離；僅用於開發測試，安全與保密等級低，接受此風險。**選用（非強制）：掛對外網域且外網只開給特定來源時，拆內外兩個 router、各以 `ClientIP` 限制**：外網 router 只放允許清單，內網 router 只放私有網段與 NetBird（內部來源不受允許清單限制，外網帶內網名稱連入不匹配）；前提是外網經防火牆 DNAT 直連 Traefik，連線來源即真實公網 IP。寫法讀 `services/traefik/USAGE.md`〈限制外網來源〉 | 外網專用 entrypoint：防火牆與 DNS 都無法把同一網域的內外網流量分開；`ipAllowList` 放行本環境公網 IP：DDNS 下要自動更新，維運成本高；限來源改讀 `X-Forwarded-For`：連線來源已足以判斷，無須增加 XFF 策略；限來源的服務改用只掛對外網域的專用容器：拆 router 即可在同一容器達成 |
+| 根網域 | **兩組**：`TRAEFIK_BASE_DOMAIN`（對外）、`TRAEFIK_LAN_DOMAIN`（內網，DNS 指該主機 LAN IP），皆由 `.env` 設定；每個 router 同時列兩者（外網限來源時依〈內外網區隔〉拆成兩個 router，合起來列滿）。只支援內網的主機 `TRAEFIK_BASE_DOMAIN` 留空，router 只列內網網域 | 只用對外網域：路由器不支援 NAT loopback 時 LAN 內連不到 |
 | 憑證 | **Let's Encrypt 萬用字元憑證**，一張涵蓋兩組根網域與其 `*.`，Cloudflare DNS-01；接入方只開 TLS，不另申請 | 各 router 各自申請：每個新網域都要等簽發、消耗頻率額度 |
 | 說明頁 | **`https://traefik.<TRAEFIK_LAN_DOMAIN>`，同時是內部來源的預設頁（根網域、主機 IP 與沒有對應路由的名稱都顯示它），來源只限私有網段與 NetBird**，渲染 `services/traefik/USAGE.md` | 對網際網路公開：內容含內部網段與 IP；另開 LAN 專用 HTTP port：多一個入口與 port；同時掛對外網域：白名單內的使用者多半走不到（LAN 不支援 NAT loopback 時連不到、支援時來源是公網 IP 被擋，遠端經當地網路出去），掛了也沒用 |
 
@@ -64,14 +64,15 @@ flowchart LR
 
 ## 5. 上線、風險與回復
 
-**上線驗收**：接入網域的憑證簽發者為 Let's Encrypt（驗證方式見 `services/traefik/USAGE.md`〈驗證憑證〉）；說明頁在 LAN 與 NetBird 遠端可開（NetBird 遠端來源 IP 為 100.x，規則放行）；根網域、主機 IP 與不存在的名稱在內部來源顯示說明頁，在外網回 404；既有接入路由不受影響。目標主機與只支援內網的主機：憑證簽發者為 Let's Encrypt，內部來源經根網域、`traefik.`、不存在的名稱與主機 IP 都顯示說明頁。
+**上線驗收**：接入網域的憑證簽發者為 Let's Encrypt（驗證方式見 `services/traefik/USAGE.md`〈驗證憑證〉）；說明頁在 LAN 與 NetBird 遠端可開（NetBird 遠端來源 IP 為 100.x，規則放行）；根網域、主機 IP 與不存在的名稱在內部來源顯示說明頁，在外網回 404；既有接入路由不受影響。目標主機與只支援內網的主機：憑證簽發者為 Let's Encrypt，內部來源經根網域、`traefik.`、不存在的名稱與主機 IP 都顯示說明頁。外網限來源的服務：允許清單內的外部來源可開、清單外與外網帶內網名稱者連不到該服務；LAN 與 NetBird 經內網網址可開。
 
 | 風險 | 後果與對策 |
 |---|---|
 | 接入方重名 | 該路由失效；依 §3 命名規則 |
 | 本 project 停機 | 該主機所有接入方入口中斷，其他主機不受影響；`restart: unless-stopped`，維運前通知接入方 |
 | 網路名稱或 IP 變動 | 接入方連不到或不信任代理標頭；依 §3 視為破壞性變更 |
-| hostname 不是安全邊界 | Host、SNI 都由用戶端填寫，外網帶內網名稱就能連到未限來源的服務；適用於開發測試環境。要提高安全或保密等級時，改採來源限制或獨立入口 |
+| hostname 不是安全邊界 | Host、SNI 都由用戶端填寫，外網帶內網名稱就能連到未限來源的服務；適用於開發測試環境。要提高安全或保密等級時，改採來源限制（〈內外網區隔〉）或獨立入口 |
+| 內網 router 放行經 docker-proxy 的來源 | 前置代理、主機上的程式與經 IPv6 連入者，Traefik 看到的來源都是 `traefik-proxy` 閘道（落在 172.16.0.0/12），內網 router 一律放行；故依賴前置代理只放行私有網段。主機取得公網 IPv6 且防火牆放行時，外部可經 IPv6 帶內網名稱繞過外網允許清單，屆時改為 Traefik 只發布 IPv4 或另行評估 |
 | Let's Encrypt 頻率限制 | 同網域約每週 5 次；測試先用 staging |
 | Cloudflare token 分散多台 | token 範圍是整個 zone，任一台被入侵都能改所有 DNS 記錄；權限無法再縮，外洩時立即撤銷並重發 |
 
