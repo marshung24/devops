@@ -25,7 +25,7 @@ MySQL、Redis、MQTT 等一般 TCP 服務與 UDP 服務不經本入口：明文�
 
 > **換網域並行期**：內網網域已換成上表網域，舊網域 `legacy.example.com` 暫時仍可用。已接入者請把 Host 改為新舊並列，例 `` Host(`myapp.lan.example.com`) || Host(`myapp.legacy.example.com`) ``（HTTP router 一併改），並確認新網址開到的是自己的服務、不是本說明頁；舊網域停用日另行通知。
 
-> **建議只用 LAN 內網址**：在公司 LAN 或連上 NetBird 時使用；這個名稱解析到內網 IP，外網用網址連不到。但名稱不是安全邊界，有人刻意帶這個 Host 連外網入口仍可能進來（見〈接入契約〉），機敏服務不要接本入口。
+> **建議只用 LAN 內網址**：在公司 LAN 或連上 NetBird 時使用；這個名稱解析到內網 IP，外網用網址連不到。但名稱不是安全邊界：Traefik 只看請求帶的 Host，不管 DNS 怎麼解析，有人改 hosts 或帶這個 Host 連外網入口就進得來；要擋外網依〈只開內網〉加來源限制，機敏服務不要接本入口。
 >
 > 外網網址會對所有人開放（只開給特定外部來源時見〈限制外網來源〉），要開之前請先評估必要性與安全性：是否真的需要從 LAN 與 NetBird 以外連入、服務本身有沒有登入保護、資料是否敏感。
 
@@ -63,15 +63,25 @@ networks:
       - traefik.http.routers.myproj-web-http.entrypoints=web
 ```
 
-### 限制外網來源
+### 只開內網
 
-選用，非強制：外網只開給特定來源（例：合作廠商的固定出口 IP）時，把同列兩個網域的 router 拆成內外兩個，並移除原 router（留著會照樣放行）：
+選用，非強制：只寫內網名稱擋不住外網帶這個 Host 連入。服務不開外網時，在 rule 後加來源限制，只放行私有網段與 NetBird：
 
 ```yaml
-      # 內網：固定放行私有網段與 NetBird，照抄即可
       - traefik.http.routers.myproj-web.rule=Host(`myapp.lan.example.com`) && (ClientIP(`10.0.0.0/8`) || ClientIP(`172.16.0.0/12`) || ClientIP(`192.168.0.0/16`) || ClientIP(`100.64.0.0/10`))
-      - traefik.http.routers.myproj-web.entrypoints=websecure
-      - traefik.http.routers.myproj-web.tls=true
+```
+
+- **原 rule 含 `||` 時整個加括號**：例 `` (Host(`a.lan.example.com`) || Host(`b.lan.example.com`)) && (ClientIP(...) || ...) ``；不加括號時 `&&` 先結合，前面的條件不受限制。
+- **每個 router 都要加**：同一服務另有 `PathPrefix` 等路徑 router 或 HTTP router 時逐一加上，漏一個就從那個 router 進得來。
+- **外部來源帶內網名稱連入**：不匹配，連不到服務。前提是外部連線到 Traefik 時保留真實公網 IP，且外部無法經 IPv6 或前置代理以私有來源進入；不確定主機是否符合時請洽維運者（限制見 `docs/traefik/README.md`〈上線、風險與回復〉）。
+- **改在你的 compose 或其部署設定**：直接改執行中容器的 label，下次部署會被蓋掉。
+
+### 限制外網來源
+
+選用，非強制：外網只開給特定來源（例：合作廠商的固定出口 IP）時，把同列兩個網域的 router 拆成內外兩個：原 router 改為〈只開內網〉的內網 router（rule 只留內網網域，不改會照樣放行外網），再加外網 router，兩者指定同一 service：
+
+```yaml
+      # 內網：rule 依〈只開內網〉
       - traefik.http.routers.myproj-web.service=myproj-web
       # 外網：只列允許的外部公網 IP（CIDR）；多個來源寫成 (ClientIP(`A`) || ClientIP(`B`))
       - traefik.http.routers.myproj-web-wan.rule=Host(`myapp.wan.example.com`) && ClientIP(`203.0.113.10/32`)
@@ -82,7 +92,6 @@ networks:
 ```
 
 - **內部使用者**：LAN 與 NetBird 一律用內網網址，不受外網允許清單限制；用外網網址會被擋（可能看到本說明頁）。
-- **外部來源帶內網名稱連入**：不匹配內網 router，連不到服務。前提是外部連線到 Traefik 時保留真實公網 IP，且外部無法經 IPv6 或前置代理以私有來源進入；不確定主機是否符合時請洽維運者（限制見 `docs/traefik/README.md`〈上線、風險與回復〉）。
 - **允許清單**：由你的服務自行決定與維護；對方 IP 會變動時不適用本做法。
 
 ## 驗證憑證
@@ -101,7 +110,7 @@ openssl s_client -connect lan.example.com:443 -servername <網域> </dev/null 2>
 |---|---|
 | 網路 | 接 `traefik-proxy`（172.30.0.0/24）；🚫 不得佔用 `172.30.0.10`（Traefik） |
 | entrypoint | 一律寫 `entrypoints=websecure` |
-| 網域 | rule 列出本主機所有根網域；漏列的網域連不到。限制外網來源時依〈限制外網來源〉拆成兩個 router，合起來列滿。只寫內網名稱不是安全邊界，外網仍可帶該 Host 連入，機敏服務不要接本入口 |
+| 網域 | rule 列出本主機所有根網域，漏列的網域連不到；不開外網的服務只列內網網域。限制外網來源時依〈限制外網來源〉拆成兩個 router，合起來列滿。只寫內網名稱不是安全邊界，外網仍可帶該 Host 連入；要擋外網依〈只開內網〉，機敏服務不要接本入口 |
 | 憑證 | `tls=true`，自動取用萬用字元憑證；根網域外的名稱改用 `tls.certresolver=le` 單獨申請（該網域須在 token 可管理的 zone 內並自行設 DNS） |
 | 命名 | router／service／middleware 以 `<project>-` 開頭；名稱整台共用，重名會被略過 |
 | 信任代理標頭 | 後端要讀 `X-Forwarded-*` 時，trusted proxy 設 `172.30.0.10/32` |
