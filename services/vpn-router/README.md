@@ -111,7 +111,8 @@ tools/run.sh up vpn-router <主機> netbird
 2. **加網段**：在該 Network 按 Add Resource，類型選 IP 網段（CIDR），每個要轉送的網段一筆（例：`10.10.0.0/16`、`192.168.1.0/24`）。
 3. **指定轉送主機**：在同一 Network 按 Add Routing Peer，選 `NB_PEER_HOSTNAME` 對應的 peer，開 Masquerade（目的端沒有回 NetBird 網段的路由，回程靠它）。同一 Network 的網段都由這台轉送；要由別台轉送的網段另建 Network。
 4. **設權限**：Access Control → Add Policy，來源群組 `Remote-Users`、目的選上述 resource；刪除預設的 `Default`（全互通）policy。
-5. **確認**：routing peer 上 `docker compose exec netbird netbird status` 的 `Networks` 列出所有網段。
+5. **設 DNS 網域**：Settings → Networks → DNS Domain 填 `nb.lan`（定位與限制讀 docs §4〈NetBird 路由與權限〉）。
+6. **確認**：routing peer 上 `docker compose exec netbird netbird status` 的 `Networks` 列出所有網段；任一 client `netbird status` 的 FQDN 為 `*.nb.lan`（舊 client 未更新時重連）。
 
 之後增減網段只要在同一 Network 加刪 resource，設定會即時推送，不必重啟容器。
 
