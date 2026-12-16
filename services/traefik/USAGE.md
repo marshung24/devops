@@ -1,6 +1,6 @@
 # 讓其他服務使用本主機共用 Traefik（接入者）
 
-> 何時讀：要讓自己的 compose project 經本入口對外提供 HTTPS 時。本文即說明頁 `https://traefik.lan.example.com`（`traefik.<TRAEFIK_LAN_DOMAIN>`，只限私有網段與 NetBird 來源）的內容。
+> 何時讀：要讓自己的 compose project 經本入口對外提供 HTTPS 時。本文即說明頁 `https://traefik.lan.example.com`（`traefik.<TRAEFIK_LAN_DOMAIN>`，只限私有網段與 VPN 來源）的內容。
 > 前提：Traefik 已由維運者安裝並運作（安裝設定見同目錄 `README.md`）。你只需照下列方式修改**你自己的** `compose.yaml`，不必動 Traefik 的任何檔案。
 
 ## 適用範圍
@@ -9,7 +9,7 @@
 
 MySQL、Redis、MQTT 等一般 TCP 服務與 UDP 服務不經本入口：明文連線裡沒有網域，無法依名稱分流，只能一個 port 對一個服務。要讓外部連入時：
 
-- **直接連線**：在服務的 compose 做主機 port mapping，建議只綁主機內網 IP（例：`<主機內網 IP>:3306:3306`），供 LAN 與 NetBird 使用。
+- **直接連線**：在服務的 compose 做主機 port mapping，建議只綁主機內網 IP（例：`<主機內網 IP>:3306:3306`），供 LAN 與 VPN 使用。
 - **網頁管理**：另架 Web 管理容器（例：phpMyAdmin、RedisInsight），網頁經本入口提供，管理容器再以容器內網路連到 DB。
 
 **後端程式連 DB、Redis 這類要求低延遲的服務**：用容器內網路（容器名、compose 服務名或容器 IP），不要繞主機 port 或外部網域，路徑較長也較慢。
@@ -25,9 +25,9 @@ MySQL、Redis、MQTT 等一般 TCP 服務與 UDP 服務不經本入口：明文�
 
 > **換網域並行期**：內網網域已換成上表網域，舊網域 `legacy.example.com` 暫時仍可用。已接入者請把 Host 改為新舊並列，例 `` Host(`myapp.lan.example.com`) || Host(`myapp.legacy.example.com`) ``（HTTP router 一併改），並確認新網址開到的是自己的服務、不是本說明頁；舊網域停用日另行通知。
 
-> **建議只用 LAN 內網址**：在公司 LAN 或連上 NetBird 時使用；這個名稱解析到內網 IP，外網用網址連不到。但名稱不是安全邊界：Traefik 只看請求帶的 Host，不管 DNS 怎麼解析，有人改 hosts 或帶這個 Host 連外網入口就進得來；要擋外網依〈只開內網〉加來源限制，機敏服務不要接本入口。
+> **建議只用 LAN 內網址**：在公司 LAN 或連上 VPN 時使用；這個名稱解析到內網 IP，外網用網址連不到。但名稱不是安全邊界：Traefik 只看請求帶的 Host，不管 DNS 怎麼解析，有人改 hosts 或帶這個 Host 連外網入口就進得來；要擋外網依〈只開內網〉加來源限制，機敏服務不要接本入口。
 >
-> 外網網址會對所有人開放（只開給特定外部來源時見〈限制外網來源〉），要開之前請先評估必要性與安全性：是否真的需要從 LAN 與 NetBird 以外連入、服務本身有沒有登入保護、資料是否敏感。
+> 外網網址會對所有人開放（只開給特定外部來源時見〈限制外網來源〉），要開之前請先評估必要性與安全性：是否真的需要從 LAN 與 VPN 以外連入、服務本身有沒有登入保護、資料是否敏感。
 
 ## compose 範例
 
@@ -65,7 +65,7 @@ networks:
 
 ### 只開內網
 
-選用，非強制：只寫內網名稱擋不住外網帶這個 Host 連入。服務不開外網時，在 rule 後加來源限制，只放行私有網段與 NetBird：
+選用，非強制：只寫內網名稱擋不住外網帶這個 Host 連入。服務不開外網時，在 rule 後加來源限制，只放行私有網段與 VPN 網段（下例 `100.64.0.0/10`）：
 
 ```yaml
       - traefik.http.routers.myproj-web.rule=Host(`myapp.lan.example.com`) && (ClientIP(`10.0.0.0/8`) || ClientIP(`172.16.0.0/12`) || ClientIP(`192.168.0.0/16`) || ClientIP(`100.64.0.0/10`))
@@ -91,7 +91,7 @@ networks:
       - traefik.http.services.myproj-web.loadbalancer.server.port=8080
 ```
 
-- **內部使用者**：LAN 與 NetBird 一律用內網網址，不受外網允許清單限制；用外網網址會被擋（可能看到本說明頁）。
+- **內部使用者**：LAN 與 VPN 一律用內網網址，不受外網允許清單限制；用外網網址會被擋（可能看到本說明頁）。
 - **允許清單**：由你的服務自行決定與維護；對方 IP 會變動時不適用本做法。
 
 ## 驗證憑證

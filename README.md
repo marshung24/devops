@@ -14,6 +14,6 @@
 | 主題 | 設計 | 服務 | 摘要 |
 |---|---|---|---|
 | vpn-router | [docs/vpn-router](docs/vpn-router/README.md) | [services/vpn-router](services/vpn-router/README.md) | 由 LAN 內一台轉送主機取代路由器的 VPN／靜態路由：LAN 經 DHCP Option 121、遠端經自架 NetBird，前往目標網段經轉送主機的專線；遠端另可進 LAN；依賴 traefik；說明頁 `https://<VPN_GUIDE_DOMAIN>`（限 LAN／NetBird 等內部來源） |
-| traefik | [docs/traefik](docs/traefik/README.md) | [services/traefik](services/traefik/README.md) | 各主機共用 HTTPS 入口：各 project 經外部網路 `traefik-proxy` 接入，Let's Encrypt（Cloudflare DNS-01），對外 port 由 `TRAEFIK_PUBLIC_PORT` 設定；說明頁 `https://traefik.<TRAEFIK_LAN_DOMAIN>`（限 LAN／NetBird／路由器 VPN） |
+| traefik | [docs/traefik](docs/traefik/README.md) | [services/traefik](services/traefik/README.md) | 各主機共用 HTTPS 入口：各 project 經外部網路 `traefik-proxy` 接入，Let's Encrypt（Cloudflare DNS-01），對外 port 由 `TRAEFIK_PUBLIC_PORT` 設定；說明頁 `https://traefik.<TRAEFIK_LAN_DOMAIN>`（限 LAN／VPN） |
 | docker-registry | [docs/docker-registry](docs/docker-registry/README.md) | [services/docker-registry](services/docker-registry/README.md) | 內網開發用 image 暫存區（`registry:3`）：經 traefik 提供 `https://<REGISTRY_DOMAIN>`，同網址為說明頁（image 清單與使用須知），限 LAN／NetBird 來源，寫入可選用帳密；依賴 traefik |
 | portainer | [docs/portainer](docs/portainer/README.md) | [services/portainer](services/portainer/README.md) | 既有 Portainer CE 改由 compose 管理並經 traefik 提供內網 `https://portainer.<TRAEFIK_LAN_DOMAIN>`（限 LAN／NetBird），原 9443／8000 照舊，沿用 volume `portainer_data` 不動設定與帳號；依賴 traefik |
