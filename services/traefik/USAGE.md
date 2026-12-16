@@ -65,7 +65,7 @@ networks:
 
 ### 只開內網
 
-選用，非強制：只寫內網名稱擋不住外網帶這個 Host 連入。服務不開外網時，在 rule 後加來源限制，只放行私有網段與 VPN 網段（下例 `100.64.0.0/10`）：
+開發測試環境建議設定：只寫內網名稱擋不住外網帶這個 Host 連入。服務不開外網時，在 rule 後加來源限制，只放行私有網段與 VPN 網段（下例 `100.64.0.0/10`）：
 
 ```yaml
       - traefik.http.routers.myproj-web.rule=Host(`myapp.lan.example.com`) && (ClientIP(`10.0.0.0/8`) || ClientIP(`172.16.0.0/12`) || ClientIP(`192.168.0.0/16`) || ClientIP(`100.64.0.0/10`))
@@ -78,7 +78,7 @@ networks:
 
 ### 限制外網來源
 
-選用，非強制：外網只開給特定來源（例：合作廠商的固定出口 IP）時，把同列兩個網域的 router 拆成內外兩個：原 router 改為〈只開內網〉的內網 router（rule 只留內網網域，不改會照樣放行外網），再加外網 router，兩者指定同一 service：
+開發測試環境建議設定：外網只開給特定來源（例：合作廠商的固定出口 IP）時，把同列兩個網域的 router 拆成內外兩個：原 router 改為〈只開內網〉的內網 router（rule 只留內網網域，不改會照樣放行外網），再加外網 router，兩者指定同一 service：
 
 ```yaml
       # 內網：rule 依〈只開內網〉
