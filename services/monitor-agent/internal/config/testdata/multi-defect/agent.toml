@@ -1,0 +1,67 @@
+# T01-TDAT05 multi-defect/：一次回報全部錯誤（T01-TC44）；每個項目恰含一種缺陷，id 依預期錯誤順序命名
+[agent]
+id        = "agent-01"
+state_dir = "/var/lib/monitor-agent"
+
+[api]
+tls_cert_file = "tls/agent.crt"
+tls_key_file  = "secrets/agent.key"
+token_file    = "secrets/api-token"
+
+# invalid_type：整數欄位填小數
+[[item]]
+id = "a.interval"
+interval_minutes = 0.5
+module = "os"
+capability = "uptime_seconds"
+
+# missing_field：目錄語意欄為 item，宣告 number 卻缺 window
+[[item]]
+id = "b.json"
+interval_minutes = 1
+module = "http"
+capability = "json_value"
+params = { url = "https://wan.example.com/stats", json_pointer = "/queue/depth" }
+value_type = "number"
+kind = "gauge"
+unit = "1"
+
+# semantic_mismatch：填的 unit 與目錄固定值不同
+[[item]]
+id = "c.cpu"
+interval_minutes = 1
+module = "os"
+capability = "cpu_usage"
+unit = "ms"
+
+# field_not_applicable：text 的 script 項目填 kind
+[[item]]
+id = "d.text"
+interval_minutes = 1
+script = "scripts/t.sh"
+value_type = "text"
+kind = "gauge"
+
+# secret_required：password 只收 secret 引用
+[[item]]
+id = "e.nifi"
+interval_minutes = 1
+module = "nifi"
+capability = "pg_running_count"
+params = { base_url = "https://lan.example.com:8443", username = "monitor", password = "P-SECRET-LITERAL", pg_id = "0b6f7c3e-0000-1000-8000-000000000001" }
+
+# invalid_value：env 名稱用了保留前綴
+[[item]]
+id = "f.env"
+interval_minutes = 1
+script = "scripts/t.sh"
+env = { MONITOR_AGENT_X = { secret_file = "secrets/s" } }
+value_type = "bool"
+
+# invalid_params：path 須為絕對路徑，訊息不得回顯值
+[[item]]
+id = "g.disk"
+interval_minutes = 1
+module = "os"
+capability = "disk_free_bytes"
+params = { path = "rel/P-SECRET" }

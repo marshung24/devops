@@ -1,0 +1,48 @@
+# T01-TDAT05 proj/：有效定義投影與版本（T01-TC45）的設定
+[agent]
+id        = "agent-01"
+state_dir = "/var/lib/monitor-agent"
+
+[api]
+tls_cert_file = "tls/agent.crt"
+tls_key_file  = "secrets/agent.key"
+token_file    = "secrets/api-token"
+
+[[item]]
+id = "web.health"
+interval_minutes = 5
+timeout_seconds  = 20
+module = "http"
+capability = "status_code"
+params = { url = "https://wan.example.com/health?a=1&b=<x>", headers = { Authorization = { secret_file = "secrets/web-auth" } } }
+target = "web-frontend"
+tags   = { category = "app" }
+
+[[item]]
+id = "app.queue"
+interval_minutes = 1
+module = "http"
+capability = "json_value"
+params = { url = "https://wan.example.com/stats", json_pointer = "/queue/depth" }
+value_type = "number"
+kind = "gauge"
+unit = "1"
+window = "instant"
+
+[[item]]
+id = "nifi.alive"
+interval_minutes = 1
+module = "process"
+capability = "alive"
+params = { name = "java" }
+
+[[item]]
+id = "custom.temp"
+interval_minutes = 10
+script = "scripts/temp.sh"
+args = ["--zone", "1"]
+env = { API_KEY = { secret_file = "secrets/web-auth" } }
+value_type = "number"
+kind = "gauge"
+unit = "Cel"
+description = "機房溫度"
