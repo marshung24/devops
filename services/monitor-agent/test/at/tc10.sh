@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# T01-TC10：同時到點的項目超過並行上限時同時執行數不超上限，超出者記並行已額滿（P01-AC06、P01-AC05；資料 T01-TDAT02）
+source "$(dirname "$0")/lib.sh"
+at_begin TC10 "超過並行上限時同時執行數不超上限，超出者記 concurrency_full"
+
+{
+  printf '\n[exec]\nmax_concurrency = 2\n'
+  for i in 1 2 3 4; do
+    printf '\n[[item]]\nid = "s%s"\ninterval_minutes = 1\nscript = "%s/sleep_n.sh"\nargs = ["50"]\ntimeout_seconds = 55\nvalue_type = "number"\nkind = "gauge"\nunit = "1"\n' "$i" "$SCRIPTS"
+  done
+} | set_config
+agent_start
+psmon_start 'sleep_n\.sh' sleep
+
+three_slots() { pull_sync; rq '[group_by(.record.item_id)[] | [.[].record.slot_at] | unique | length >= 3] | length == 4 and all' | grep -q true; }
+wait_until 300 three_slots || note "5 分鐘內四項未各達三個格點"
+psmon_stop
+psmon_log sleep > "$MA_OUT/psmon-sleep.log"
+
+# EXP1：方法一取樣、方法二以實際執行紀錄區間掃描重疊數（端點相接不算重疊）
+max_ps=$(awk '$2 > m {m = $2} END {print m + 0}' "$MA_OUT/psmon-sleep.log")
+n_samples=$(wc -l < "$MA_OUT/psmon-sleep.log")
+max_iv=$(rq '[.[] | .record | select(.status != "skipped") | (.observed_at | ms) as $s | [$s, 1], [$s + .duration_ms, -1]]
+  | sort_by(.[0], .[1]) | reduce .[] as $e ({c: 0, m: 0}; .c += $e[1] | .m = ([.m, .c] | max)) | .m')
+judge "EXP1 取樣程序數 ≤ 2 且紀錄區間重疊數 ≤ 2" "$([[ $n_samples -gt 0 && $max_ps -le 2 && $max_iv -le 2 && $max_iv -ge 1 ]] && echo true || echo false)" \
+  "取樣 $n_samples 次、最大程序數=$max_ps；紀錄區間最大重疊=$max_iv"
+
+ok=$(rq '(group_by(.record.item_id) | length == 4 and all((map(.record.slot_at | ms) | sort) as $s
+    | ($s | unique | length) == ($s | length) and ([range(1; $s | length) as $i | $s[$i] - $s[$i - 1]] | all(. == 60000))))
+  and any(.record.status == "skipped" and .record.skip_reason == "concurrency_full")
+  and all(select(.record.skip_reason == "concurrency_full") | .record.value == null and .record.duration_ms == null)')
+judge "EXP2 每項每格點一筆；有 concurrency_full 且其 value、duration_ms 為 null" "$ok" \
+  "$(rq '[group_by(.record.slot_at)[] | "\(.[0].record.slot_at[11:16]): " + ([.[] | .record | "\(.item_id)=\(.status)\(if .skip_reason then "/" + .skip_reason else "" end)"] | sort | join(" "))]')"
