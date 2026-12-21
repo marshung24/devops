@@ -85,6 +85,7 @@ func buildCatalog() []CatalogEntry {
 	cs = append(cs, catalogNetwork()...)
 	cs = append(cs, catalogHTTP()...)
 	cs = append(cs, catalogNiFi()...)
+	cs = append(cs, catalogFile()...)
 	return cs
 }
 
@@ -268,4 +269,19 @@ func catalogNiFi() []CatalogEntry {
 		repo("repo_free_bytes", "freeSpaceBytes"),
 		repo("repo_total_bytes", "totalSpaceBytes"),
 	}
+}
+
+// file 模組：檔案內容校驗
+func catalogFile() []CatalogEntry {
+	src := PlatformSupport{LevelSupported, "讀取檔案內容"}
+	return []CatalogEntry{{
+		Module: "file", Name: "sha256",
+		Params:     []ParamSpec{{Name: "path", Type: ParamString, Required: true, Limit: "絕對路徑，跟隨 symlink；只收一般檔"}},
+		ValueType:  "text",
+		Definition: "檔案內容的 SHA-256，64 字元小寫 hex",
+		SideEffect: "無",
+		Cost:       "每次讀完整個檔案；大檔要調高 `timeout_seconds` 或拉長週期",
+		Linux:      src, Darwin: src,
+		Baseline: "`sha256sum <path>` 第一欄；相等",
+	}}
 }

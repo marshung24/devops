@@ -44,8 +44,8 @@ func TestCatalogInvariants(t *testing.T) {
 	window := regexp.MustCompile(`^(instant|since_previous_sample|moving_average:[1-9][0-9]*|since_counter_reset|item)$`)
 	seen := map[string]bool{}
 	cat := Catalog()
-	if len(cat) != 31 {
-		t.Errorf("能力數 %d，規格為 31", len(cat))
+	if len(cat) != 32 {
+		t.Errorf("能力數 %d，規格為 32", len(cat))
 	}
 	for _, c := range cat {
 		n := c.FullName()

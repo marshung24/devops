@@ -308,6 +308,15 @@ monitor-agent version
 - `base_url` 填到 NiFi 根（如 `https://lan.example.com:8443`），不含 `/nifi-api`，模組自行附加。有 `username` 時 token 依 `base_url`＋`username` 共用並常駐，遇 401 只重登一次，仍失敗記 `nifi_http_status: 401`；登入非 2xx 記 `nifi_auth_failed`。
 - `flowfile` repository 只有一份，忽略 `identifier`；`content`、`provenance` 依 `identifier` 選取，未給時須恰一份，多份記 `repository_ambiguous`，無相符記 `repository_not_found`。
 
+### `file` 模組
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `file.sha256` | `path`（string；必填；絕對路徑，跟隨 symlink；只收一般檔） | `text`；檔案內容的 SHA-256，64 字元小寫 hex | — | 無 | 每次讀完整個檔案；大檔要調高 `timeout_seconds` 或拉長週期 | ✔ 讀取檔案內容 | ✔ 讀取檔案內容 | `sha256sum <path>` 第一欄；相等 |
+
+- 讀取以收集器帳號進行，讀不到的檔要先給該帳號讀取權限。不存在記 `file_not_found`；無權限、目錄、FIFO 或裝置檔等非一般檔與讀取錯誤記 `file_unreadable`，都不記值。
+- 讀取時間隨檔案大小成長，超過項目逾時記 `timeout`；監看大檔前先以 `time sha256sum <path>` 估時間，再設 `timeout_seconds`。
+
 ### 自訂 script 規約
 
 script 只需把一個值寫到 stdout；收集器依項目宣告的 `value_type` 原樣記錄，不套門檻、不做判定。script 的項目欄位（`script`、`args`、`env`、`value_type`、`timeout_seconds`）見〈設定〉。
