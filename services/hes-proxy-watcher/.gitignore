@@ -1,0 +1,5 @@
+.env*
+!.env.example
+
+# Python 快取
+__pycache__/
