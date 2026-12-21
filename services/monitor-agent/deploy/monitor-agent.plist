@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- monitor-agent 的 launchd 服務範本（macOS）；安裝位置 /Library/LaunchDaemons/，步驟見 ../README.md〈安裝與平台清冊〉 -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>monitor-agent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/monitor-agent</string>
+		<string>run</string>
+		<string>--config</string>
+		<string>/usr/local/etc/monitor-agent/agent.toml</string>
+	</array>
+	<key>UserName</key>
+	<string>_monitoragent</string>
+	<key>GroupName</key>
+	<string>_monitoragent</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/usr/local/var/log/monitor-agent/monitor-agent.log</string>
+</dict>
+</plist>

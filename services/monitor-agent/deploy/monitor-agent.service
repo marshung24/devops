@@ -1,0 +1,22 @@
+# monitor-agent 的 systemd 服務範本（Linux）；安裝位置 /etc/systemd/system/，步驟見 ../README.md〈安裝與平台清冊〉
+# RuntimeDirectory= 建立鎖目錄 /run/monitor-agent/（需 systemd 211 以上）；狀態目錄可改路徑，由安裝步驟建立
+[Unit]
+Description=monitor-agent collector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=monitor-agent
+Group=monitor-agent
+RuntimeDirectory=monitor-agent
+ExecStart=/usr/local/bin/monitor-agent run --config /etc/monitor-agent/agent.toml
+ExecReload=/bin/kill -HUP $MAINPID
+# always：強制結束可能以乾淨結束的訊號送達，on-failure 不會重啟
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
