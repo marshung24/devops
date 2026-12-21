@@ -1,0 +1,4 @@
+sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime,hidepid=2 0 0
+tmpfs /run tmpfs rw,nosuid,nodev,mode=755 0 0

@@ -1,0 +1,479 @@
+# monitor-agent：受管主機收集器（安裝設定）
+
+> 何時讀：要在受管主機安裝、設定、撰寫自訂 script 或排查收集器時。要知道為何這樣設計、各層契約與風險，讀 [docs/monitor-agent/README.md](../../docs/monitor-agent/README.md)。
+
+## 安裝與平台清冊
+
+**平台清冊**（只支援以下三種）
+
+| 平台 | 架構（`uname -m`） | 產物目錄 | 最低版本 |
+|------|-------------------|----------|----------|
+| Linux | `x86_64` | `dist/linux-amd64/` | 核心 3.10 以上，且以 systemd 管理服務 |
+| Linux | `aarch64` | `dist/linux-arm64/` | 同上 |
+| macOS | `arm64` | `dist/darwin-arm64/` | macOS 13 以上 |
+
+Linux `aarch64` 與 macOS `arm64` 只驗過建置，未經實機驗證；首次使用前先自行確認安裝、常駐與 OS 取值。
+
+**建置**
+
+在 repo 內執行 `services/monitor-agent/build.sh`，只需 docker（BuildKit，Docker 23 起預設），宿主不需安裝 Go。
+
+- Go 版本：`go.mod` 宣告 `go 1.27`，建置映像固定 `golang:1.27.4`。
+- 產物：`dist/<os>-<arch>/monitor-agent` 與 `monitor-agent-pull`，目標只有平台清冊三種；一律 `CGO_ENABLED=0`。`dist/` 不進版控，由 `tools/install.sh` 隨服務目錄同步到主機。
+- 版本：取自 `VERSION`；commit 取 repo 的短 hash，本目錄有未提交變更時加 `-dirty`。`monitor-agent version` 可查。
+
+**安裝佈局**
+
+| 項目 | Linux | macOS |
+|------|-------|-------|
+| 執行檔 | `/usr/local/bin/monitor-agent` | `/usr/local/bin/monitor-agent` |
+| 設定目錄（主設定檔 `agent.toml`） | `/etc/monitor-agent/` | `/usr/local/etc/monitor-agent/` |
+| 狀態目錄（預設；收集器帳號擁有，0700） | `/var/lib/monitor-agent/` | `/usr/local/var/monitor-agent/` |
+| 鎖目錄（收集器帳號擁有） | `/run/monitor-agent/`，由 unit 的 `RuntimeDirectory=` 每次啟動建立 | `/usr/local/var/run/monitor-agent/`，安裝時建立，0700 |
+| 收集器帳號 | `monitor-agent`（系統帳號，shell 為 nologin） | `_monitoragent`（UID 小於 500，shell 為 `/usr/bin/false`） |
+| 服務檔（範本在 `deploy/`） | `/etc/systemd/system/monitor-agent.service` | `/Library/LaunchDaemons/monitor-agent.plist` |
+| log | journald（`journalctl -u monitor-agent`） | `/usr/local/var/log/monitor-agent/monitor-agent.log` |
+| reload | `sudo systemctl reload monitor-agent` | `sudo launchctl kill HUP system/monitor-agent` |
+
+服務範本讓收集器開機自動啟動，異常或被強制結束後自動重啟（Linux 間隔 5 秒，macOS 由 launchd 決定）；Linux 停止時限 20 秒，長於收集器的停止時限。重開機後的實際啟動未經實機驗證，首次部署時另約時段確認。
+
+**安裝**
+
+1. 開發機建置並同步：`services/monitor-agent/build.sh`，再 `tools/install.sh monitor-agent <ssh 主機>`，整個目錄（含 `dist/`、`deploy/`、`config-example/`）同步到主機 `~/monitor-agent/`。
+   - 本服務不用 `.env`：本機沒有 `.env*` 時 `install.sh` 不做 `INSTALL_HOSTS` 檢查、照常同步，結尾的「`.env` 尚未建立」提醒可忽略。
+   - 同步會刪除主機 `~/monitor-agent/` 的多餘檔案，正式設定與 secret 一律放設定目錄，不放這裡。
+   - 主機需有 rsync 與 sudo 權限；以下步驟在主機 `~/monitor-agent/` 下執行。
+2. 建帳號與目錄（`sudo`）。
+
+   Linux：
+
+   ```sh
+   sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin monitor-agent
+   sudo install -d -m 0755 /etc/monitor-agent /etc/monitor-agent/tls
+   sudo install -d -o monitor-agent -g monitor-agent -m 0700 /etc/monitor-agent/secrets /var/lib/monitor-agent
+   ```
+
+   macOS：先挑一個使用者與群組都未用、小於 500 的 ID。
+
+   ```sh
+   dscl . -list /Users UniqueID | awk '$2 >= 400 && $2 < 500'          # 已用的使用者 ID
+   dscl . -list /Groups PrimaryGroupID | awk '$2 >= 400 && $2 < 500'   # 已用的群組 ID
+   ID=<未用的 ID>
+   sudo dscl . -create /Groups/_monitoragent PrimaryGroupID "$ID"
+   sudo dscl . -create /Users/_monitoragent UniqueID "$ID"
+   sudo dscl . -create /Users/_monitoragent PrimaryGroupID "$ID"
+   sudo dscl . -create /Users/_monitoragent UserShell /usr/bin/false
+   sudo dscl . -create /Users/_monitoragent NFSHomeDirectory /var/empty
+   sudo dscl . -create /Users/_monitoragent Password '*'
+   sudo install -d -m 0755 /usr/local/bin /usr/local/etc/monitor-agent /usr/local/etc/monitor-agent/tls
+   sudo install -d -o _monitoragent -g _monitoragent -m 0700 /usr/local/etc/monitor-agent/secrets \
+     /usr/local/var/monitor-agent /usr/local/var/run/monitor-agent
+   sudo install -d -o _monitoragent -g _monitoragent -m 0755 /usr/local/var/log/monitor-agent
+   ```
+
+   `agent.state_dir` 改到別處時，該目錄同樣以收集器帳號擁有、0700 建立。
+3. 依 `uname -m` 複製執行檔：
+
+   ```sh
+   case "$(uname -s)-$(uname -m)" in
+     Linux-x86_64)  p=linux-amd64 ;;
+     Linux-aarch64) p=linux-arm64 ;;
+     Darwin-arm64)  p=darwin-arm64 ;;
+     *) echo "不支援的平台：$(uname -sm)" >&2; p= ;;
+   esac
+   [ -n "$p" ] && sudo install -m 0755 "dist/$p/monitor-agent" /usr/local/bin/monitor-agent
+   ```
+
+4. 設定：把 `config-example/agent.toml` 複製成設定目錄下的 `agent.toml`（擁有者 root、`0644`），改 `agent.id` 與項目；macOS 另把 `agent.state_dir` 改成 `/usr/local/var/monitor-agent`。再以 root shell（`sudo -s`）在設定目錄依〈API 與測試工具〉的「憑證、token 與白名單」產生 TLS 與 token，權限規則見〈設定〉的檔案權限。
+5. 放服務檔並啟用：
+
+   ```sh
+   # Linux
+   sudo install -m 0644 deploy/monitor-agent.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now monitor-agent
+   systemctl status monitor-agent
+
+   # macOS（放入 /Library/LaunchDaemons 後開機自動載入）
+   sudo install -m 0644 -o root -g wheel deploy/monitor-agent.plist /Library/LaunchDaemons/
+   sudo launchctl bootstrap system /Library/LaunchDaemons/monitor-agent.plist
+   sudo launchctl print system/monitor-agent
+   ```
+
+   啟動失敗時看 log（位置見安裝佈局），原因見下方命令列的 exit code。
+
+- **更新執行檔**：重做第 1、3 步，再 `sudo systemctl restart monitor-agent`（Linux）或 `sudo launchctl kickstart -k system/monitor-agent`（macOS）。
+- **手動操作**：收集器拒絕以 root 執行，手動跑一律 `sudo -u <收集器帳號>`，例：`sudo -u monitor-agent /usr/local/bin/monitor-agent run --config /etc/monitor-agent/agent.toml`。服務運行中會因單一實例鎖被拒，要先停服務；Linux 停服務後 `/run/monitor-agent/` 隨之移除，手動跑前先 `sudo install -d -o monitor-agent -g monitor-agent -m 0755 /run/monitor-agent`。
+
+**命令列**
+
+```text
+monitor-agent run      --config <path> [--log-level debug|info|warn|error]
+monitor-agent version
+```
+
+- `run`：前景常駐，由服務管理員管理；`--config` 必填，無預設路徑；`--log-level` 預設 `info`。stdout 不輸出，log 走 stderr。`SIGHUP` reload（失敗續用舊版，原因見健康 API 的 `config.last_reload`），`SIGTERM`、`SIGINT` 優雅停止（最多約 10 秒）。
+- `version`：stdout 印一行 `monitor-agent <version> commit=<commit> <Go 版本> <os>/<arch>`。
+- 除 `version` 外拒絕以 root 執行（stderr 印 `refuse to run as root`）；手動操作方式見上方安裝的「手動操作」。
+- exit code：0 正常停止；1 拒絕 root、啟動失敗（設定錯誤、鎖被占用、暫存或 API 監聽失敗，原因見 log）或 API 運行期失敗；2 用法錯誤。
+- 同一 `agent_id` 或同一狀態目錄只能跑一個實例：身分鎖在鎖目錄（路徑見安裝佈局，須預先存在且收集器帳號可寫）、狀態目錄鎖在 `<state_dir>/agent.lock`；被占用時 log 指出鎖檔與持有者 PID。
+
+**執行限制**（自訂 script）
+- 每次執行自成一個程序群組，script 衍生的子程序預設留在群組內。
+- 逾時、stdout 超過 64 KiB 或收集器停止時，對整個群組送 SIGKILL，不先送 SIGTERM，script 沒有收尾機會；暫存檔、鎖檔等須能承受隨時被中斷。
+- script 正常結束後，仍留在群組內的子程序一併被 SIGKILL；要背景常駐的工作不要由 script 啟動。
+- 以 `setsid` 或自行 `setpgid` 脫離群組的程序不在終止範圍，會在收集器之外繼續存活；script 結束後若它仍抓著 stdout 或 stderr，收集器最多再等約 2 秒就不等它、照常記錄結果。
+- 執行名額要等群組被終止或結束後才收回。
+
+## 設定
+
+範例在 [config-example/agent.toml](config-example/agent.toml)，複製後改值即可。本服務不用 `.env.example`：設定是有巢狀與陣列的 TOML 檔，由收集器自己讀取，不經 Docker Compose 的環境變數。
+
+**檔案佈局**
+
+- 只有一個設定檔，路徑由 `monitor-agent run --config <path>` 給定，不設平台預設路徑。
+- 頂層只准有 `[agent]`、`[api]`、`[store]`、`[exec]` 四個區段與 `[[item]]` 陣列；未定義的鍵一律報錯。
+- 相對路徑一律以設定檔所在目錄為基準。
+- 整數欄位填小數（如 `0.5`）視為型別錯誤。
+
+**收集器層級欄位**（只在啟動時生效，改了要重啟）
+
+| 鍵 | 型別 | 必填／預設 | 規則 |
+|----|------|-----------|------|
+| `agent.id` | string | 必填 | 即 agent_id；`^[a-z0-9][a-z0-9._-]{0,62}$`；不從主機名推導 |
+| `agent.state_dir` | path | 必填 | 狀態目錄，暫存檔與鎖檔放其中 |
+| `api.listen` | string | `:9851` | `host:port`，host 空白表示所有位址 |
+| `api.allow_cidrs` | string array | `[]` | 來源白名單，空表示不限；每項為 IPv4 或 IPv6 CIDR |
+| `api.tls_cert_file` | path | 必填 | TLS 憑證 |
+| `api.tls_key_file` | path | 必填 | TLS 私鑰（secret 檔） |
+| `api.token_file` | path | 必填 | API token（secret 檔）；去尾端換行後至少 32 bytes |
+| `store.max_mb` | int | 256 | 16～102400 |
+| `store.max_age_hours` | int | 72 | 1～8760 |
+| `exec.max_concurrency` | int | 8 | 1～64；內建模組與 script 合計 |
+| `exec.default_timeout_seconds` | int | 30 | 1～3600 |
+
+同一格點到期的項目同時派工，名額不排隊，超過 `exec.max_concurrency` 的項目該輪記 `skipped`（`concurrency_full`）；依同時到期的項目數設定此值，週期互為倍數的項目（如 1 與 5 分鐘）會在同一格點同時到期。
+
+預設 port 9851 未查 IANA 登錄；安裝前確認沒被占用，被占用就改 `api.listen`：Linux 用 `ss -ltn`，macOS 用 `lsof -nP -iTCP -sTCP:LISTEN`，輸出中不應有 `:9851`。
+
+**項目欄位**（`[[item]]`）
+
+| 鍵 | 型別 | 必填／預設 | 規則 |
+|----|------|-----------|------|
+| `id` | string | 必填 | `^[a-z0-9][a-z0-9._-]{0,127}$`；設定檔內唯一 |
+| `interval_minutes` | int | 必填 | ≥ 1 |
+| `timeout_seconds` | int | `exec.default_timeout_seconds` | 1～3600；可大於週期 |
+| `module` | string | 與 `script` 恰填一個 | 內建模組名，見〈模組〉 |
+| `capability` | string | module 項目必填 | 模組的能力名，見〈模組〉 |
+| `params` | table | `{}` | 只限 module 項目；可巢狀 table 與 array |
+| `script` | path | 與 `module` 恰填一個 | 收集器帳號可執行 |
+| `args` | string array | `[]` | 只限 script 項目；至多 64 個 |
+| `env` | table | `{}` | 只限 script 項目；鍵 `^[A-Z_][A-Z0-9_]*$` 且不得以 `MONITOR_AGENT_` 開頭；值只接受 secret 引用 |
+| `value_type` | string | 見下方 | `bool`、`number`、`text`、`json` |
+| `kind` | string | 見下方；只限 number | `gauge`、`counter` |
+| `unit` | string | 見下方；只限 number | 1～32 個可列印字元；無量綱填 `1` |
+| `window` | string | 見下方；只限 number | `instant`、`since_previous_sample`、`moving_average:<秒>`、`since_counter_reset` |
+| `target` | string | `self` | 被觀測對象；1～128 個可列印字元；`self` 指收集器所在主機 |
+| `tags` | table | `{}` | 至多 16 組；鍵 `^[a-z][a-z0-9_]{0,31}$`，值 1～128 個可列印字元 |
+| `description` | string | 省略 | 至多 256 字元；宣告 script 自算值的意義 |
+
+- **語意欄位**（`value_type`、`kind`、`unit`、`window`）：`kind`、`unit`、`window` 只在值型別為 number 時適用，其他型別填了即報錯。
+  - script 項目：`value_type` 必填；number 另須填 `kind` 與 `unit`，`window` 選填，省略表示未宣告。
+  - module 項目：依〈模組〉能力目錄，目錄給固定值者可省略、填了必須相同；目錄標為項目宣告者必須自填。
+- **secret 引用**：帳密一律寫成 `{ secret_file = "<路徑>" }`，任何深度皆可，但只能出現在 `params` 或 `env` 的值。其餘欄位都視為非機密，會原樣交給中央；**帳密寫成明文是設定錯誤**。
+
+**檔案權限**（載入與 reload 時檢查，一律跟隨 symlink 看最終目標；不合格整份設定不生效）
+
+「收集器帳號」指執行收集器的帳號（收集器不以 root 執行）。
+
+| 檔案 | 擁有者 | 權限 | 不合格時的錯誤代碼 |
+|------|--------|------|--------------------|
+| 設定檔、`api.tls_cert_file` | root 或收集器帳號 | 群組與其他人不可寫（如 `0644`、`0444`） | `file_unreadable`、`file_owner_invalid`、`file_writable_by_others` |
+| 項目的 `script` | 同上 | 同上，另須為一般檔且收集器帳號可執行（如 `0755`） | 同上，加 `script_not_executable` |
+| `api.token_file`、`api.tls_key_file`、secret 引用的檔案 | 只能是收集器帳號 | 群組與其他人無任何權限（`0600` 或 `0400`） | `secret_unreadable`、`secret_permission_invalid` |
+
+- 他人擁有的檔案即使是 `0444` 也不通過：擁有者可以改權限後改寫。
+- 例：`chown <收集器帳號> secrets/api-token && chmod 600 secrets/api-token`。
+
+**secret 檔內容**
+
+- 整個檔案就是值，至多 64 KiB；只去掉一個尾端換行（`\n` 或 `\r\n`），去完不得為空，否則 `secret_invalid_content`。
+- 內容在載入時讀進記憶體，之後不再重讀；換 secret 內容要 reload，`api.*` 的 token、私鑰與憑證要重啟。
+- 標為 `secret` 的模組參數與 `env` 的每個值只接受 secret 引用，填字面值回 `secret_required`。
+- 錯誤訊息只帶路徑與違反的規則，不帶檔案內容；有效定義只留引用路徑。
+
+**驗證錯誤代碼**（啟動與 reload 都做完整驗證，一次列出全部錯誤；有任何錯誤整份設定不生效）
+
+每筆錯誤含代碼、檔案、行號（只有語法錯誤有）、項目 id（屬於項目時）、點號路徑的鍵（如 `item.params.headers`）與訊息，依檔案、行、項目、鍵排序。訊息只帶路徑與規則，不帶參數值或檔案內容。
+
+| 代碼 | 觸發 |
+|------|------|
+| `syntax_error` | TOML 語法錯誤，附行號 |
+| `file_unreadable` | 設定檔、script 或 `api.tls_cert_file` 不存在或讀不到 |
+| `file_owner_invalid`、`file_writable_by_others` | 見〈檔案權限〉 |
+| `unknown_key` | 未定義的鍵 |
+| `missing_field` | 必填或條件式必填缺漏（含 module 項目目錄標為項目宣告的語意欄位） |
+| `invalid_type` | 型別不符，含整數欄位填小數 |
+| `invalid_value` | 超出範圍、不符格式、不在列舉內，或 `env` 用了保留前綴 |
+| `field_not_applicable` | 該鍵不適用於此項目的來源、值型別或能力 |
+| `field_conflict` | `module` 與 `script` 同時填 |
+| `duplicate_id` | 項目 id 重複 |
+| `unknown_module`、`unknown_capability` | 不在〈模組〉能力目錄 |
+| `invalid_params` | 模組拒絕參數，訊息取自模組 |
+| `semantic_mismatch` | module 項目填的語意欄位與能力目錄的固定值不同 |
+| `script_not_executable` | script 不是一般檔，或收集器帳號不能執行 |
+| `secret_required` | 只接受 secret 引用的位置填了字面值 |
+| `secret_unreadable`、`secret_permission_invalid` | 見〈檔案權限〉 |
+| `secret_invalid_content` | 見〈secret 檔內容〉；`api.token_file` 去尾端換行後不足 32 bytes 也是 |
+| `restart_required` | reload 時收集器層級欄位的值，或憑證、私鑰、token 的內容與執行中不同 |
+
+**reload**
+
+- 成功才換上新設定，換上那一刻生效；已在執行中的輪次照舊完成，結果帶舊的設定版本。失敗時沿用執行中的設定，錯誤清單同上。
+- reload 只換項目集合。收集器層級欄位（`[agent]`、`[api]`、`[store]`、`[exec]`）的值，或憑證、私鑰、token 的檔案內容與執行中不同，整次 reload 失敗並回 `restart_required`；這些要重啟才生效。
+- 只換項目 secret 檔內容時設定版本不變，但 reload 後即改用新內容。
+
+## 模組
+
+內建模組在收集器程序內取值，項目以 `module`、`capability`、`params` 引用（項目欄位見〈設定〉）。
+
+下列各表由程式內的能力目錄（`internal/plugin/catalog.go`）整理，`go test ./internal/plugin -run TestReadmeCatalog` 逐列對帳；改能力時先改目錄，再同步本表。
+
+**讀表方式**
+- 能力名為 `<module>.<capability>`，發布後不改名。
+- 值語意依序列出 `value_type`、`kind`、`unit`、`window` 中適用者：列出固定值者項目可省略，填了必須一致；列為 `item` 者項目必須自填；未列者不適用，項目不得填。窗口以本欄為準，不以排程週期代替。
+- 參數標 `secret` 者只接受 secret 引用 `{ secret_file = "<路徑>" }`；其餘參數值可填字面值或 secret 引用。
+- Linux 欄同時適用 x86_64 與 ARM64。✘ 或條件不成立時記為 `unsupported`，不帶值。
+
+### `os` 模組
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `os.cpu_usage` | — | `number`、`gauge`、`%`、`since_previous_sample`；0～100；首次記 `no_baseline` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 首列 | ✔ `host_statistics(HOST_CPU_LOAD_INFO)` | Linux `vmstat <N> 2` 次列 100−id−wa；macOS `top -l 2 -s <N> -n 0` 次份 user＋sys；同窗口 ±5 百分點 |
+| `os.mem_total_bytes` | — | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` MemTotal | ✔ sysctl `hw.memsize` | `free -b`、`sysctl -n hw.memsize`；相等 |
+| `os.mem_available_bytes` | — | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/proc/meminfo` 有 MemAvailable 時取該欄，否則 `unsupported` | ✔ `host_statistics64(HOST_VM_INFO64)` free＋inactive 頁 × `hw.pagesize` | Linux `free -b` available；macOS `vm_stat` 的 free＋speculative＋inactive 頁 × page size；總量 ±2%、百分比 ±2 百分點 |
+| `os.mem_used_percent` | — | `number`、`gauge`、`%`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/proc/meminfo` 有 MemAvailable 時取該欄，否則 `unsupported` | ✔ `host_statistics64(HOST_VM_INFO64)` free＋inactive 頁 × `hw.pagesize` | Linux `free -b` available；macOS `vm_stat` 的 free＋speculative＋inactive 頁 × page size；總量 ±2%、百分比 ±2 百分點 |
+| `os.disk_total_bytes` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
+| `os.disk_free_bytes` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
+| `os.disk_used_percent` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`%`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
+| `os.load_1m` | — | `number`、`gauge`、`1`、`moving_average:60`；核心指數移動平均 | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
+| `os.load_5m` | — | `number`、`gauge`、`1`、`moving_average:300`；核心指數移動平均 | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
+| `os.load_15m` | — | `number`、`gauge`、`1`、`moving_average:900`；核心指數移動平均 | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
+| `os.uptime_seconds` | — | `number`、`gauge`、`s`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/uptime` | ✔ 現在時間 − sysctl `kern.boottime` | 同源指令；±2 s |
+| `os.net_rx_bytes` | `interface`（string；必填；介面名） | `number`、`counter`、`bytes`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_tx_bytes` | `interface`（string；必填；介面名） | `number`、`counter`、`bytes`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_rx_packets` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_tx_packets` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_rx_errors` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_tx_errors` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+
+- 容差：`mem_total_bytes` 相等與 `net_*` 前後界由資料源決定；其餘容差是依指令輸出精度與讀取時間差推演的預設值，未經實測，實測超出時回修目錄。
+- 動態值（cpu、load、free、uptime）只在指令讀取時刻與該筆 `observed_at` 落在同一取樣窗口時比對；對不齊的樣本重取，不判失敗。
+
+### `process` 模組
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `process.alive` | `name`（string；必填；1～15 bytes，完全相符） | `bool`；真＝至少一個非 zombie 程序的程序名等於 `name` | — | 無 | 掃描全部程序 | ✔ `/proc/<pid>/comm`、`stat` 狀態欄 | ✔ sysctl `kern.proc.all`（`p_comm`、`p_stat`） | `pgrep -x <name>` 的 exit code |
+
+### `network` 模組
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `network.tcp_connect` | `host`（string；必填）<br>`port`（int；必填；1～65535）<br>`connect_timeout_ms`（int；選填；預設 `3000`；應小於項目逾時，否則連不上會記成逾時而不是假） | `bool`；真＝三向交握完成；假＝被拒、被重設、不可達或超過 `connect_timeout_ms`；只代表從收集器主機連得上，不代表外部入口可用 | — | 目標端留連線紀錄，可能觸發連線封鎖規則 | 一次交握 | ✔ 對 `host:port` 發起 TCP 連線 | ✔ 對 `host:port` 發起 TCP 連線 | `nc -z -w <秒> host port` |
+
+### `http` 模組
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `http.status_code` | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`） | `number`、`gauge`、`1`、`instant`；第一個回應的狀態碼 | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s -o /dev/null -w '%{http_code}' <url>`（不加 `-L`） |
+| `http.body_contains` | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`keyword`（string；必填；非空） | `bool`；真＝回應本文（任何狀態碼）含 `keyword` 位元組序列，區分大小寫 | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s <url> \| grep -F -q <keyword>` |
+| `http.json_value` | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`json_pointer`（string；必填；RFC 6901） | `item`、`item`、`item`、`item`；`json_pointer` 指到的值；`value_type` 由項目宣告，宣告為 number 時 `kind`、`unit`、`window` 也由項目宣告，其他型別三者不適用 | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s <url> \| jq` 取同一路徑 |
+
+- 本文只讀前 1 MiB：`body_contains` 在其中找到即為真，找不到且本文更長時記 `body_too_large`；`json_value` 本文超過即記 `body_too_large`。關鍵字以位元組比對，gzip 依 Go 預設解壓，非 UTF-8 頁面的比對結果由設定者負責。
+
+### `nifi` 模組
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `nifi.pg_running_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 runningCount；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `runningCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `runningCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_stopped_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 stoppedCount；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `stoppedCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `stoppedCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_invalid_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 invalidCount；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `invalidCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `invalidCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_disabled_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 disabledCount；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `disabledCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `disabledCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_queued_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 status.aggregateSnapshot.flowFilesQueued；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.flowFilesQueued` | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.flowFilesQueued` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_queued_bytes` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`bytes`、`instant`；PG 的 status.aggregateSnapshot.bytesQueued；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.bytesQueued` | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.bytesQueued` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.repo_used_bytes` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `number`、`gauge`、`bytes`、`instant`；`repository` 所指 repository 的 usedSpaceBytes；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `usedSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `usedSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
+| `nifi.repo_free_bytes` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `number`、`gauge`、`bytes`、`instant`；`repository` 所指 repository 的 freeSpaceBytes；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `freeSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `freeSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
+| `nifi.repo_total_bytes` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `number`、`gauge`、`bytes`、`instant`；`repository` 所指 repository 的 totalSpaceBytes；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `totalSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `totalSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
+
+- `base_url` 填到 NiFi 根（如 `https://lan.example.com:8443`），不含 `/nifi-api`，模組自行附加。有 `username` 時 token 依 `base_url`＋`username` 共用並常駐，遇 401 只重登一次，仍失敗記 `nifi_http_status: 401`；登入非 2xx 記 `nifi_auth_failed`。
+- `flowfile` repository 只有一份，忽略 `identifier`；`content`、`provenance` 依 `identifier` 選取，未給時須恰一份，多份記 `repository_ambiguous`，無相符記 `repository_not_found`。
+
+### 自訂 script 規約
+
+script 只需把一個值寫到 stdout；收集器依項目宣告的 `value_type` 原樣記錄，不套門檻、不做判定。script 的項目欄位（`script`、`args`、`env`、`value_type`、`timeout_seconds`）見〈設定〉。
+
+**呼叫方式**
+- 直接執行 script 檔，不經 shell；argv 為 script 路徑加項目的 `args`。script 須自帶 shebang 且可執行，語言不限。
+- stdin 接 `/dev/null`，工作目錄為 `/`，以收集器帳號在獨立程序群組中執行；群組的終止方式與 `setsid` 限制見〈安裝與平台清冊〉的執行限制。
+
+**環境變數**：不繼承收集器的環境，只給下列變數。
+
+| 變數 | 值 |
+|------|----|
+| `PATH` | `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` |
+| `HOME` | 收集器帳號家目錄 |
+| `LANG` | `C` |
+| `TMPDIR` | 收集器環境有設定時原樣帶入，否則不設 |
+| `MONITOR_AGENT_ITEM_ID` | 項目 id |
+| `MONITOR_AGENT_VALUE_TYPE` | 宣告型別：`bool`、`number`、`text`、`json` |
+| `MONITOR_AGENT_TIMEOUT_MS` | 項目逾時毫秒數 |
+| 項目 `env` 的各鍵 | secret 檔內容；名稱不得以 `MONITOR_AGENT_` 開頭 |
+
+**上限**
+- stdout 固定 65,536 bytes（64 KiB），不可設定；超過即判輸出超限，不記值。
+- stderr 不構成失敗，只保留最後 1,024 bytes 作為錯誤摘要；截斷落在 UTF-8 字元邊界，非法位元組以 U+FFFD 取代。
+
+**結果解讀**：由上往下取第一個成立的列。
+
+| 條件 | 狀態 |
+|------|------|
+| 無法啟動（找不到、不可執行） | `start_failed`，無值 |
+| 超過項目逾時 | `timeout`，無值 |
+| stdout 超過上限 | `output_too_large`，無值 |
+| 被信號終止 | `nonzero_exit`，摘要註明信號名 |
+| exit 0 | 型別字面合格為 `success` 並記值，不合格為 `type_mismatch` |
+| exit 非 0 | `nonzero_exit` |
+
+- 非 `success` 的結果都附 stderr 摘要（`error_summary`）；`success` 不附。要回報失敗原因，寫到 stderr 並以非 0 結束。
+- 「檢查不通過」若是要記下的值（例如 bool 的 `false`），應 exit 0 輸出該值；exit 非 0 代表執行失敗，不記值。
+
+**型別字面**：先去掉 stdout 尾端全部的 `\n` 與 `\r`，再依下表判定。
+
+| 型別 | 合格條件 | 記錄值 |
+|------|----------|--------|
+| `bool` | 再去前後 ASCII 空白後恰為 `1`、`0`、`true`、`false`（限小寫） | `true` 或 `false` |
+| `number` | 再去前後 ASCII 空白後符合 RFC 8259 number 文法：十進位，可帶小數與指數；不接受 `NaN`、`Inf`、十六進位、前置 `+` | 去空白後的原字面，不轉成浮點數 |
+| `text` | 合法 UTF-8，可為空字串 | 原文，保留前後空白 |
+| `json` | 單一合法 JSON 值（RFC 8259） | 原文，不重排 |
+
+例：bool 輸出 `TRUE` 是 `type_mismatch`；number 輸出 `1.`、`+1`、`0x10` 都是 `type_mismatch`，` 7 \r\n` 記為 `7`；json 輸出兩個並列物件是 `type_mismatch`。
+
+**機密**
+- 帳密只經項目 `env` 以 secret 引用傳入（`{ secret_file = "<路徑>" }`），script 從環境變數讀取；🚫 不要放進 `args`，其他帳號可用 `ps` 看到參數。非機密輸入才用 `args`。
+- stdout 與 stderr 原樣記錄，收集器不遮蔽；script 自己印出的機密由作者負責，🚫 不要把帳密寫到任何輸出。
+
+**範例**：以 bool 回報指定檔案是否存在；檔案路徑由 `args` 傳入。
+
+```sh
+#!/bin/sh
+# 用法：file-exists.sh <路徑>；存在輸出 true，不存在輸出 false
+set -eu
+if [ $# -ne 1 ]; then
+  echo "usage: $0 <path>" >&2
+  exit 2                      # 參數錯誤屬執行失敗，記為 nonzero_exit
+fi
+if [ -e "$1" ]; then
+  echo true
+else
+  echo false                  # 不存在是要記的值，仍 exit 0
+fi
+```
+
+```toml
+[[item]]
+id = "example.file_exists"
+interval_minutes = 5
+script = "/usr/local/libexec/monitor-agent/file-exists.sh"
+args = ["/etc/hostname"]
+value_type = "bool"
+```
+
+## 暫存上限
+
+暫存檔是 `agent.state_dir/store.db`（旁有 SQLite 的 `-wal`、`-shm`）。結果只在中央 ACK 後刪除，超過上限是唯一例外。
+
+- **上限語意**：每次寫入（結果寫入、定義保存）與啟動時，先刪觀測時間早於 `store.max_age_hours` 的結果，再在已用頁位元組超過 `store.max_mb` 時繼續刪；兩者都只從最舊序號往後連續刪，遇到第一筆未過期就停，所以剩下的序號連續。已用位元組含結果、定義與索引，不含 `-wal`、`-shm`。被刪結果所引、且不在生效中的舊版定義一併釋放。
+- **容不下定義**：結果刪光後生效中的定義仍超過 `max_mb` 時，該次寫入整個回捲並回 `capacity_exceeded`；reload 時新版不啟用、沿用舊設定，啟動時則啟動失敗。調高 `max_mb` 或減少項目後重試。調低 `max_mb` 後重啟，啟動時的檢查會把用量收回新上限內。
+- **磁碟占用估算**：不做 VACUUM，刪除留下的空頁給後續寫入重用，所以 `store.db` 停在 `max_mb` 附近、不會再長。`-wal` 在提交後截回 8 MiB 內，`-shm` 為數十 KB。規劃磁碟時預留 `max_mb` 加上約 8 MiB 與少量餘裕。保留時間依觀測時刻判定，主機時鐘大幅回撥時會多留或多丟。
+- **缺口**：被上限刪掉、中央尚未確認的序號區間，由下一次取批以 pending_gap（起訖序號與筆數）交出；丟棄筆數累計在 dropped_total，隨世代保存。健康資訊的 `storage.usage` 帶 records、used_bytes、pending_gap_count、dropped_total 與 oldest_observed_at，都是記憶體計數，讀取時不碰檔案。
+- **寫入失敗**：磁碟滿、唯讀或 IO 錯誤時該筆回捲、不耗用序號，下次照常重試；`storage.usage` 的 last_write_ok 轉為 false、write_failures 加 1（自程序啟動起累計），last_error 為 `disk_full`、`read_only`、`io_error`、`corrupt` 之一，下一次成功寫入後恢復。目錄權限被改掉時已開啟的檔案仍寫得進去，要看健康資訊的背景探測。
+- **損毀時的處置**：開檔或寫入回 `store_corrupt` 時不自動重建，以免暫時性錯誤丟掉未確認資料。確認無法修復後停服務，把 `store.db` 與同名 `-wal`、`-shm` 移出 `state_dir`，再啟動即建新檔與新世代；舊檔中未確認的資料不會再交給中央，需要時另以 `sqlite3` 檢視。
+
+## API 與測試工具
+
+API 只開 HTTPS（最低 TLS 1.2），每個請求都要通過來源白名單與 bearer token；契約、錯誤代碼與逾時見 [docs/monitor-agent/README.md](../../docs/monitor-agent/README.md)〈API 契約〉。`api.*` 只在啟動時生效，換憑證、token 或白名單都要重啟服務。
+
+### 憑證、token 與白名單
+
+以下在收集器主機、設定檔所在目錄執行；路徑對應 [config-example/agent.toml](config-example/agent.toml) 的 `[api]`。權限規則見〈設定〉的檔案權限。
+
+1. **TLS 憑證與私鑰**：自簽即可，中央或測試工具以指紋釘選；已有內部 CA 簽發的憑證也可直接用。SAN 填中央連線時用的主機名或 IP。
+
+   ```sh
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 825 \
+     -subj "/CN=agent.lan.example.com" -addext "subjectAltName=DNS:agent.lan.example.com" \
+     -keyout secrets/agent.key -out tls/agent.crt
+   chown <收集器帳號> secrets/agent.key && chmod 600 secrets/agent.key
+   chmod 644 tls/agent.crt   # 擁有者為 root 或收集器帳號，群組與其他人不可寫
+   ```
+
+   憑證與私鑰不成對或不是 PEM 時啟動失敗。
+2. **token**：至少 32 bytes（去尾端換行後）；同一 token 給中央與測試工具，交付走帶外管道，不放進 repo 或命令列參數。
+
+   ```sh
+   (umask 077 && openssl rand -hex 32 > secrets/api-token)
+   chown <收集器帳號> secrets/api-token
+   ```
+
+3. **來源白名單**：`api.allow_cidrs` 填中央的來源位址，判定看 TCP 連線對端 IP，不看 `X-Forwarded-For`；中間有 NAT 或反向代理時要填轉換後的位址。留空表示不限來源，只靠 token。
+
+   ```toml
+   [api]
+   allow_cidrs = ["192.0.2.10/32", "2001:db8::/64"]
+   ```
+
+4. **確認**：重啟後從中央所在主機以測試工具取一批（見下節）；回 403 `forbidden_source` 表示來源不在白名單，401 `unauthorized` 表示 token 不符。收集器 log 只記被拒與 5xx 請求的來源 IP、路徑與代碼，不記 token。
+
+### 測試取值工具 monitor-agent-pull
+
+驗收 API 用的客戶端，照中央義務跑一輪：驗伺服器憑證、取批、寫出 stdout、確認，有積壓就同一輪取到 `more` 為 false。落地、去重與續傳不做，結果自行導向檔案保存。
+
+```sh
+monitor-agent-pull --url https://agent.lan.example.com:9851 --token-file ./token \
+  --fingerprint <sha256> >> out.jsonl
+```
+
+- `--url`：收集器 API 基底 URL，只收 `https`；不跟隨重新導向。
+- `--token-file`：token 只從檔案讀，去掉尾端換行；不提供命令列 token 參數。
+- `--fingerprint` 與 `--ca-file` 必須且只能給一個；憑證驗證失敗時在握手中止，token 不送出。
+  - `--fingerprint`：伺服器葉憑證 DER 的 SHA-256，用於自簽憑證；冒號可有可無、不分大小寫。在收集器主機上對 API 憑證檔取得：`openssl x509 -in <API 憑證檔> -noout -fingerprint -sha256`。勿從網路連線取指紋，否則失去釘選意義。
+  - `--ca-file`：PEM 格式 CA 憑證，照標準鏈驗證並核對主機名。
+- `--timeout`：單一請求逾時，預設 `30s`。
+
+輸出：
+
+- stdout（JSON Lines，依取得順序）：
+  - 紀錄行 `{"kind":"record","record":{…},"definition":{…}}`：`definition` 是該筆以 `def_version`＋`item_id` 對到的定義。
+  - 缺口行 `{"kind":"gap","agent_id":…,"stream_epoch":…,"pending_gap":{"from_seq":…,"to_seq":…,"count":…},"dropped_total":…}`（`pending_gap` 可為 null）：該批帶缺口或 `dropped_total > 0` 時，寫在該批紀錄行之前。
+- 整批寫出成功才送 ACK，`upto_seq` 取該批最大 seq 與缺口終點的較大者。
+- stderr：成功時印一行摘要 `{"requests":…,"batches":…,"records":…,"acked":{"stream_epoch":…,"acked_upto":…}}`，沒有確認時 `acked` 為 null；失敗時印一行錯誤訊息。
+
+| exit | 情境 |
+|------|------|
+| 0 | 成功 |
+| 1 | 用法錯誤、輸入檔讀不到，或 stdout 寫出失敗（未送 ACK，資料留在收集器） |
+| 2 | 連線失敗、逾時或伺服器憑證驗證失敗 |
+| 3 | API 回錯誤（含 3xx）或回應不合契約，錯誤訊息附 `error.code` |
+
+## 排查
+
+先看 log（位置見〈安裝與平台清冊〉的安裝佈局），再以任一 HTTPS 用戶端帶同一 token 讀健康 API `GET /v1/health`（欄位見 [docs/monitor-agent/README.md](../../docs/monitor-agent/README.md)〈Daemon：健康快照〉）。讀健康 API 不動暫存；測試取值工具會 ACK 並刪除資料，中央正在取值時不要拿它排查。由上往下找第一個符合的現象。
+
+| 現象 | 先查 | 處置 |
+|------|------|------|
+| 服務起不來、反覆重啟 | log 的錯誤代碼與 exit code（〈命令列〉） | 設定錯誤依〈設定〉的驗證錯誤代碼修正；鎖被占用時依 log 的持有者 PID 停掉另一個實例；port 被占就改 `api.listen` |
+| 改了設定但沒生效 | 健康 API 的 `config.last_reload` 與 `config.active_version` | `restart_required` 表示改到收集器層級欄位或憑證、token，要重啟；其他代碼依〈設定〉修正後再 reload |
+| 項目一直 `stale` 或記 `skipped` | 健康 API `items[]` 的 `last_status`、`running`，以及中央取得紀錄的 `skip_reason` | `previous_running`：上一輪還沒結束，查 script 或模組為何逾時，必要時調高逾時或週期；`concurrency_full`：同格點到期的項目超過 `exec.max_concurrency`，調高此值 |
+| 中央取不到資料 | 從中央所在主機讀健康 API，看 HTTP 狀態與錯誤代碼（〈API 與測試工具〉） | 403、401 依〈憑證、token 與白名單〉處理；連不上時先查網路路徑，資料會留在暫存，路徑恢復後補取，超過〈暫存上限〉才會丟舊並以缺口回報 |
+| `storage.writable` 或 `storage.usage.last_write_ok` 為 false | `storage.usage.last_error` | 依〈暫存上限〉的寫入失敗與損毀處置 |
+| macOS 的 CPU 或記憶體能力記 `unsupported` | 該筆的 `error_summary` | 註明符號解析失敗時屬已知限制（docs〈Plugin 層〉的 macOS CPU 與記憶體），其他能力不受影響 |
