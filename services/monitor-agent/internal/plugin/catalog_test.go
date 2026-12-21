@@ -44,9 +44,10 @@ func TestCatalogInvariants(t *testing.T) {
 	window := regexp.MustCompile(`^(instant|since_previous_sample|moving_average:[1-9][0-9]*|since_counter_reset|item)$`)
 	seen := map[string]bool{}
 	cat := Catalog()
-	if len(cat) != 32 {
-		t.Errorf("能力數 %d，規格為 32", len(cat))
+	if len(cat) != 67 {
+		t.Errorf("能力數 %d，規格為 67", len(cat))
 	}
+	linuxOnlyCount := 0
 	for _, c := range cat {
 		n := c.FullName()
 		if seen[n] {
@@ -78,11 +79,21 @@ func TestCatalogInvariants(t *testing.T) {
 		if c.SideEffect == "" || c.Cost == "" || c.Baseline == "" || c.Linux.Source == "" || c.Darwin.Source == "" {
 			t.Errorf("%s: 副作用、成本、比對基準或平台資料源缺漏", n)
 		}
+		// macOS ✘ 只有「只支援 Linux」一種語意（D02-IF01），來源欄須寫原因
+		if c.Darwin.Level == LevelUnsupported {
+			linuxOnlyCount++
+			if reason, ok := strings.CutPrefix(c.Darwin.Source, linuxOnlyPrefix); !ok || strings.TrimSpace(reason) == "" {
+				t.Errorf("%s: macOS ✘ 來源欄須為「%s<原因>」", n, linuxOnlyPrefix)
+			}
+		}
 		for _, p := range c.Params {
 			if !name.MatchString(p.Name) || p.Type == "" {
 				t.Errorf("%s: 參數 %q 名稱或型別不合法", n, p.Name)
 			}
 		}
+	}
+	if linuxOnlyCount != 35 {
+		t.Errorf("macOS ✘ 能力 %d 項，規格為 35", linuxOnlyCount)
 	}
 	// 回傳副本：改動不影響下次結果
 	cat[0].Name = "mutated"

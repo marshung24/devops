@@ -79,8 +79,9 @@ func newOSSampler() osSampler {
 
 // darwinSampler：mach 為 nil 時 machErr 為不支援原因
 type darwinSampler struct {
-	mach    *machAPI
-	machErr error
+	linuxOnlyMethods // 只支援 Linux 的方法；註冊表在 macOS 先擋下，不會呼叫到
+	mach             *machAPI
+	machErr          error
 }
 
 // cpu 取 HOST_CPU_LOAD_INFO 的 4 個 uint32 ticks

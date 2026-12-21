@@ -12,7 +12,7 @@ func fakeProc(t *testing.T, files map[string]string) linuxSampler {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
-		p := filepath.Join(dir, name)
+		p := filepath.Join(dir, "proc", name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -20,7 +20,7 @@ func fakeProc(t *testing.T, files map[string]string) linuxSampler {
 			t.Fatal(err)
 		}
 	}
-	return linuxSampler{proc: dir, statfs: statfsLinux}
+	return linuxSampler{root: dir, statfs: statfsLinux, unameFn: unameLinux}
 }
 
 const (
@@ -88,7 +88,7 @@ func TestLinuxSamplerParse(t *testing.T) {
 		}
 	}
 	n, err := s.netDev("eth0")
-	if err != nil || n != (netCounters{12345, 67, 8, 23456, 78, 9}) {
+	if err != nil || n != (netCounters{RxBytes: 12345, RxPackets: 67, RxErrors: 8, TxBytes: 23456, TxPackets: 78, TxErrors: 9}) {
 		t.Errorf("netDev eth0 = %+v, %v", n, err)
 	}
 

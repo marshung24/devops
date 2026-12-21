@@ -13,12 +13,12 @@ func fakeProcs(err error, procs ...struct {
 	comm   string
 	zombie bool
 }) procScan {
-	return func(visit func(string, bool) bool) error {
+	return func(visit func(string, bool, bool) bool) error {
 		if err != nil {
 			return err
 		}
 		for _, p := range procs {
-			if visit(p.comm, p.zombie) {
+			if visit(p.comm, p.zombie, false) {
 				return nil
 			}
 		}

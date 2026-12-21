@@ -9,7 +9,7 @@ package plugin
 func newOSSampler() osSampler { return unsupportedSampler{} }
 
 // unsupportedSampler 的每個方法都回 unsupported
-type unsupportedSampler struct{}
+type unsupportedSampler struct{ linuxOnlyMethods }
 
 var errNoSampler = errUnsupported("本平台未提供 os 取樣器")
 

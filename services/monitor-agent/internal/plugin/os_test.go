@@ -11,6 +11,7 @@ import (
 
 // fakeSampler 是 osSampler 替身：回傳固定樣本，cpu 依序吐出 cpus
 type fakeSampler struct {
+	linuxOnlyMethods
 	cpus []cpuSample
 	st   diskStat
 	err  error // 非 nil 時每個方法都回此錯誤
@@ -30,7 +31,7 @@ func (f *fakeSampler) disk(string) (diskStat, error)         { return f.st, f.er
 func (f *fakeSampler) loadavg() ([3]float64, error)          { return [3]float64{0.5, 1.25, 2}, f.err }
 func (f *fakeSampler) uptime() (float64, error)              { return 12.5, f.err }
 func (f *fakeSampler) netDev(string) (netCounters, error) {
-	return netCounters{1, 2, 3, 4, 5, 6}, f.err
+	return netCounters{RxBytes: 1, RxPackets: 2, RxErrors: 3, TxBytes: 4, TxPackets: 5, TxErrors: 6}, f.err
 }
 
 // osCollect 建立 os 模組並取一次值；generation 固定為 0（註冊表初始世代）

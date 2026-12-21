@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -16,13 +17,29 @@ func defaultProcScan() procScan {
 	return linuxProcs{root: "/proc", mounts: "/proc/mounts"}.scan
 }
 
+// defaultPidMax 回傳讀本機 /proc/sys/kernel/pid_max 的上限來源
+func defaultPidMax() func() (uint64, error) { return linuxProcs{root: "/proc"}.pidMax }
+
+// pidMax 取 <root>/sys/kernel/pid_max
+func (l linuxProcs) pidMax() (uint64, error) {
+	b, err := os.ReadFile(filepath.Join(l.root, "sys/kernel/pid_max"))
+	if err != nil {
+		return 0, err
+	}
+	v, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return 0, errors.New("pid_max 格式不符")
+	}
+	return v, nil
+}
+
 // linuxProcs 讀 Linux 程序表；root 為 proc 掛載點，mounts 為掛載表，測試可指向假檔
 type linuxProcs struct {
 	root, mounts string
 }
 
 // scan 先確認 /proc 未以 hidepid 隱藏他人程序，再逐一讀 <pid>/stat 取程序名與狀態
-func (l linuxProcs) scan(visit func(comm string, zombie bool) bool) error {
+func (l linuxProcs) scan(visit func(comm string, zombie, running bool) bool) error {
 	if err := l.checkVisibility(); err != nil {
 		return err
 	}
@@ -46,7 +63,7 @@ func (l linuxProcs) scan(visit func(comm string, zombie bool) bool) error {
 		if !ok {
 			continue // 程序結束中讀到殘缺內容
 		}
-		if visit(comm, state == 'Z') {
+		if visit(comm, state == 'Z', state == 'R') {
 			return nil
 		}
 	}

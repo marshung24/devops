@@ -3,6 +3,11 @@ package plugin
 // 模組能力目錄（D01-IF08）：內建模組能力的唯一來源。Config 層據以驗證與補齊有效定義，
 // README〈模組〉由同一份內容整理並以 TestReadmeCatalog 對帳；此處只有唯讀資料與查詢，不含取樣邏輯。
 
+import (
+	"slices"
+	"strings"
+)
+
 // ItemDeclared 是語意欄的值，表示該欄由項目宣告、目錄不給固定值
 const ItemDeclared = "item"
 
@@ -19,14 +24,22 @@ type SupportLevel string
 
 const (
 	LevelSupported   SupportLevel = "supported"
-	LevelUnsupported SupportLevel = "unsupported"
+	LevelUnsupported SupportLevel = "unsupported" // 只用於 macOS 欄，表示只支援 Linux；註冊表在 macOS 依此擋下
 	LevelConditional SupportLevel = "conditional" // 條件不成立時執行結果為 unsupported
 )
+
+// linuxOnlyPrefix 是 macOS 欄 ✘ 的來源欄開頭；✘ 只表示本能力只支援 Linux，冒號後寫原因（D02-IF01）
+const linuxOnlyPrefix = "本能力只支援 Linux："
 
 // PlatformSupport 是單一平台的支援程度與取值來源；LevelConditional 時 Source 一併寫出條件
 type PlatformSupport struct {
 	Level  SupportLevel
 	Source string
+}
+
+// linuxOnlyOn 回傳 macOS 欄的 ✘ 標示；reason 說明 macOS 為何不提供
+func linuxOnlyOn(reason string) PlatformSupport {
+	return PlatformSupport{LevelUnsupported, linuxOnlyPrefix + reason}
 }
 
 // ParamSpec 描述一個能力參數；Secret 者只接受 secret 引用，機密內容不進有效定義
@@ -134,7 +147,7 @@ func catalogOS() []CatalogEntry {
 	memL, memD := both("`/proc/meminfo` MemTotal", "sysctl `hw.memsize`")
 	upL, upD := both("`/proc/uptime`", "現在時間 − sysctl `kern.boottime`")
 
-	return []CatalogEntry{
+	return append([]CatalogEntry{
 		gauge("cpu_usage", "%", "since_previous_sample", "0～100；首次記 `no_baseline`", cpuL, cpuD,
 			"Linux `vmstat <N> 2` 次列 100−id−wa；macOS `top -l 2 -s <N> -n 0` 次份 user＋sys；同窗口 ±5 百分點"),
 		gauge("mem_total_bytes", "bytes", "instant", "", memL, memD, "`free -b`、`sysctl -n hw.memsize`；相等"),
@@ -153,11 +166,68 @@ func catalogOS() []CatalogEntry {
 		netCounter("net_tx_packets", "packets"),
 		netCounter("net_rx_errors", "packets"),
 		netCounter("net_tx_errors", "packets"),
+	}, slices.Concat(catalogOSHost(), catalogOSInstance(path, netReset), catalogOSDiscovery())...)
+}
+
+// 只支援 Linux 能力共用的比對基準與原因用語（D02-IF02 語意簡記）
+const (
+	baseDynamic = "呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內"
+	reasonProc  = "取自 `/proc`，macOS 無此來源"
+	reasonSys   = "取自 `/sys`，macOS 無此來源"
+	reasonLinux = "本期只實作 Linux 版"
+	rebootReset = "主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設"
+)
+
+// linuxRow 建一列只支援 Linux 的 os 或 process 能力；單位為空時表示非 number
+func linuxRow(module, name, vt, kind, unit, window, def, reset, cost, linuxSrc, darwinReason, baseline string, params ...ParamSpec) CatalogEntry {
+	return CatalogEntry{
+		Module: module, Name: name, Params: params,
+		ValueType: vt, Kind: kind, Unit: unit, Window: window, Definition: def, ResetSource: reset,
+		SideEffect: "無", Cost: cost,
+		Linux: PlatformSupport{LevelSupported, linuxSrc}, Darwin: linuxOnlyOn(darwinReason), Baseline: baseline,
 	}
 }
 
-// process 模組：依程序名判斷存活
+// catalogOSHost：主機層計數與資訊（D02-IF02），只支援 Linux
+func catalogOSHost() []CatalogEntry {
+	const cost = "讀一個檔或一次 syscall"
+	counter := func(name, unit, def, reset, src string, params ...ParamSpec) CatalogEntry {
+		return linuxRow("os", name, "number", "counter", unit, "since_counter_reset", def, reset, cost, src, reasonProc,
+			"呼叫前後各讀一次 "+src+"，值落在兩者之間（含端點）", params...)
+	}
+	gauge := func(name, unit, src, reason, baseline string) CatalogEntry {
+		return linuxRow("os", name, "number", "gauge", unit, "instant", "", "", cost, src, reason, baseline)
+	}
+	text := func(name, def, src, reason, baseline string) CatalogEntry {
+		return linuxRow("os", name, "text", "", "", "", def, "", cost, src, reason, baseline)
+	}
+	mode := ParamSpec{Name: "mode", Type: ParamString, Required: true, Limit: strings.Join(cpuModes, "、")}
+	uname := "`uname(2)`"
+	return []CatalogEntry{
+		counter("cpu_ticks", "ticks", "`mode` 模式累計的 CPU 時間，單位 USER_HZ（通常 1/100 秒）；total 為 user～steal 八項和（guest 已含在 user、nice）",
+			rebootReset+"；CPU 離線時首列累計值可能下降", "`/proc/stat` 首列同名欄", mode),
+		counter("interrupts", "1", "開機以來的中斷總數", rebootReset, "`/proc/stat` 的 `intr` 首欄"),
+		counter("context_switches", "1", "開機以來的 context switch 總數", rebootReset, "`/proc/stat` 的 `ctxt`"),
+		gauge("fd_open", "1", "`/proc/sys/fs/file-nr` 第 1 欄", reasonProc, "`/proc/sys/fs/file-nr` 第 1 欄；"+baseDynamic),
+		gauge("fd_max", "1", "`/proc/sys/fs/file-max`", reasonProc, "同源讀值；相等"),
+		gauge("swap_total_bytes", "bytes", "`/proc/meminfo` SwapTotal", reasonProc, "`free -b` Swap total；相等"),
+		gauge("swap_free_bytes", "bytes", "`/proc/meminfo` SwapFree", reasonProc, "`free -b` Swap free；"+baseDynamic),
+		gauge("cpu_count", "1", "`/sys/devices/system/cpu/online` 各區間 CPU 數和", reasonSys, "`getconf _NPROCESSORS_ONLN`；相等"),
+		text("os_release", "發行版全名（PRETTY_NAME，已去引號與跳脫）",
+			"`/etc/os-release` 的 PRETTY_NAME；無此檔改讀 `/usr/lib/os-release`", "取自 `/etc/os-release`，macOS 無此檔",
+			"`. /etc/os-release && echo \"$PRETTY_NAME\"`；相等"),
+		text("uname", "sysname、nodename、release、version、machine 五欄以空白串接", uname+" 五欄", reasonLinux, "`uname -snrvm`；相等"),
+		text("arch", "硬體架構（machine）", uname+" machine", reasonLinux, "`uname -m`；相等"),
+		text("hostname", "主機名（nodename）", uname+" nodename", reasonLinux, "`uname -n`；相等"),
+	}
+}
+
+// process 模組：依程序名判斷存活，及程序數與上限（只支援 Linux）
 func catalogProcess() []CatalogEntry {
+	count := func(name, def, src, baseline string) CatalogEntry {
+		return linuxRow("process", name, "number", "gauge", "1", "instant", def, "", "掃描全部程序", src, reasonProc,
+			baseline+"；"+baseDynamic)
+	}
 	return []CatalogEntry{{
 		Module: "process", Name: "alive",
 		Params:     []ParamSpec{{Name: "name", Type: ParamString, Required: true, Limit: "1～15 bytes，完全相符"}},
@@ -167,7 +237,12 @@ func catalogProcess() []CatalogEntry {
 		Linux:    PlatformSupport{LevelSupported, "`/proc/<pid>/comm`、`stat` 狀態欄"},
 		Darwin:   PlatformSupport{LevelSupported, "sysctl `kern.proc.all`（`p_comm`、`p_stat`）"},
 		Baseline: "`pgrep -x <name>` 的 exit code",
-	}}
+	},
+		count("count", "程序數，含 zombie", "`/proc` 下數字目錄數", "`ls -d /proc/[0-9]*` 計數"),
+		count("running_count", "狀態為 R 的程序數", "`/proc/<pid>/stat` 狀態欄為 R 者", "`ps -eo stat=` 中 R 開頭者計數"),
+		linuxRow("process", "max", "number", "gauge", "1", "instant", "程序 ID 上限", "", "讀一個檔",
+			"`/proc/sys/kernel/pid_max`", reasonProc, "同源讀值；相等"),
+	}
 }
 
 // network 模組：TCP 連線可達性
@@ -284,4 +359,86 @@ func catalogFile() []CatalogEntry {
 		Linux:      src, Darwin: src,
 		Baseline: "`sha256sum <path>` 第一欄；相等",
 	}}
+}
+
+// catalogOSInstance：逐實例的檔案系統、區塊裝置與網卡細項（D02-IF03），只支援 Linux；path、netReset 沿用既有 disk_*、net_*
+func catalogOSInstance(path ParamSpec, netReset string) []CatalogEntry {
+	device := ParamSpec{Name: "device", Type: ParamString, Required: true, Limit: "`/sys/block` 下的名稱，不得含 `/`"}
+	iface := ParamSpec{Name: "interface", Type: ParamString, Required: true, Limit: "介面名"}
+	const (
+		costFile = "讀一個檔或一次 syscall"
+		blkSrc   = "`/sys/block/<device>/stat` 第 "
+		sysNet   = "`/sys/class/net/<interface>/"
+	)
+	blkReset := "主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設"
+	statfs := func(name, vt, kind, unit, def, src, baseline string) CatalogEntry {
+		window := ""
+		if vt == "number" {
+			window = "instant"
+		}
+		return linuxRow("os", name, vt, kind, unit, window, def, "", costFile, "`statfs(2)` "+src, reasonLinux, baseline, path)
+	}
+	blk := func(name, unit, def, col, reset string) CatalogEntry {
+		src := blkSrc + col + " 欄"
+		return linuxRow("os", name, "number", "counter", unit, "since_counter_reset", def, reset, costFile, src, reasonSys,
+			"呼叫前後各讀一次 "+src+"，值落在兩者之間（含端點）", device)
+	}
+	timeReset := blkReset + "；部分核心以 32 位元輸出，滿 2^32 ms 繞回"
+	netAttr := func(name, vt, kind, unit, def string, l PlatformSupport) CatalogEntry {
+		window := ""
+		if vt == "number" {
+			window = "instant"
+		}
+		e := linuxRow("os", name, vt, kind, unit, window, def, "", costFile, "", reasonSys, "同源讀值；相等", iface)
+		e.Linux = l
+		return e
+	}
+	dropped := func(name, col string) CatalogEntry {
+		src := "`/proc/net/dev` 冒號後第 " + col + " 欄"
+		return linuxRow("os", name, "number", "counter", "packets", "since_counter_reset", "", netReset, "讀一張介面表", src,
+			reasonLinux, "呼叫前後各讀一次 "+src+"，值落在兩者之間（含端點）", iface)
+	}
+	sup := func(src string) PlatformSupport { return PlatformSupport{LevelSupported, src} }
+	return []CatalogEntry{
+		statfs("disk_used_bytes", "number", "gauge", "bytes", "", "（f_blocks − f_bfree）× f_frsize", "`df -B1 <path>` Used；差 ≤ 總量 1%"),
+		statfs("disk_inodes_total", "number", "gauge", "1", "inode 數不固定的檔案系統（如 btrfs）為 0", "f_files", "`df -i <path>` Inodes；相等"),
+		statfs("disk_inodes_free", "number", "gauge", "1", "", "f_ffree", "`df -i <path>` IFree；"+baseDynamic),
+		statfs("disk_readonly", "bool", "", "", "真＝所在檔案系統以唯讀掛載", "f_flags 含 ST_RDONLY",
+			"`findmnt -T <path> -no OPTIONS` 首項為 `ro` 時為真；相等"),
+		blk("blk_reads", "1", "完成的讀取次數", "1", blkReset),
+		blk("blk_writes", "1", "完成的寫入次數", "5", blkReset),
+		blk("blk_read_bytes", "bytes", "讀取 sector 數 × 512", "3", blkReset),
+		blk("blk_write_bytes", "bytes", "寫入 sector 數 × 512", "7", blkReset),
+		blk("blk_read_time_ms", "ms", "讀取累計耗時", "4", timeReset),
+		blk("blk_write_time_ms", "ms", "寫入累計耗時", "8", timeReset),
+		blk("blk_io_time_ms", "ms", "裝置忙碌累計時間", "10", timeReset),
+		blk("blk_weighted_io_time_ms", "ms", "各 I/O 等待時間加權累計", "11", timeReset),
+		dropped("net_rx_dropped", "4"),
+		dropped("net_tx_dropped", "12"),
+		netAttr("net_operstate", "text", "", "", "核心回報的介面狀態，如 `up`、`down`、`unknown`",
+			sup(sysNet+"operstate`")),
+		netAttr("net_speed_mbps", "number", "gauge", "Mbit/s", "",
+			PlatformSupport{LevelConditional, sysNet + "speed` 可讀且非負時取該值，否則 `unsupported`（摘要「速率未知」）"}),
+		netAttr("net_type", "number", "gauge", "1", "ARPHRD 代碼，如 1 為 Ethernet", sup(sysNet+"type`")),
+	}
+}
+
+// catalogOSDiscovery：列出實例（D02-IF05），只支援 Linux；排除規則（D02-FL03）寫在 README os 表後
+func catalogOSDiscovery() []CatalogEntry {
+	row := func(name, elem string, l PlatformSupport, reason, cost string) CatalogEntry {
+		e := linuxRow("os", name, "json", "", "", "", "依第一欄排序的 JSON 陣列，元素 "+elem+"，無實例為 `[]`；已套預設排除", "", cost,
+			"", reason, "同源依預設排除規則篩選後集合相等")
+		e.Linux = l
+		return e
+	}
+	sup := func(src string) PlatformSupport { return PlatformSupport{LevelSupported, src} }
+	return []CatalogEntry{
+		row("discover_mounts", "`{\"path\",\"fstype\"}`",
+			PlatformSupport{LevelConditional, "`/proc/self/mountinfo`，以 statx 的 mount ID 濾掉被遮蔽者；核心不支援 `STATX_MNT_ID`（5.8 以前）時 `unsupported`"},
+			reasonProc, "讀一個檔，每個候選掛載點一次 statx"),
+		row("discover_interfaces", "`{\"interface\"}`", sup("`/proc/net/dev`，留 `/sys/class/net/<名稱>/device` 存在者"),
+			reasonProc, "讀一個檔，每個介面一次 lstat"),
+		row("discover_block_devices", "`{\"device\"}`", sup("`/sys/block`（整顆裝置，不含分割區）"),
+			reasonSys, "讀一個目錄"),
+	}
 }

@@ -12,7 +12,7 @@
 | Linux | `aarch64` | `dist/linux-arm64/` | 同上 |
 | macOS | `arm64` | `dist/darwin-arm64/` | macOS 13 以上 |
 
-Linux `aarch64` 與 macOS `arm64` 只驗過建置，未經實機驗證；首次使用前先自行確認安裝、常駐與 OS 取值。
+Linux `aarch64` 與 macOS `arm64` 只驗過建置與不依賴平台的單元測試，未經實機驗證；首次使用前先自行確認安裝、常駐與 OS 取值。只支援 Linux 的能力在 macOS 記 `unsupported`，這條路徑只在 Linux 上以注入平台的單元測試驗過（見〈模組〉讀表方式）。
 
 **建置**
 
@@ -242,7 +242,8 @@ monitor-agent version
 - 能力名為 `<module>.<capability>`，發布後不改名。
 - 值語意依序列出 `value_type`、`kind`、`unit`、`window` 中適用者：列出固定值者項目可省略，填了必須一致；列為 `item` 者項目必須自填；未列者不適用，項目不得填。窗口以本欄為準，不以排程週期代替。
 - 參數標 `secret` 者只接受 secret 引用 `{ secret_file = "<路徑>" }`；其餘參數值可填字面值或 secret 引用。
-- Linux 欄同時適用 x86_64 與 ARM64。✘ 或條件不成立時記為 `unsupported`，不帶值。
+- Linux 欄同時適用 x86_64 與 ARM64。條件不成立時記為 `unsupported`，不帶值。
+- macOS 欄 ✘ 只有一種意思：本能力只支援 Linux，欄內寫原因。設定照常通過驗證，在 macOS 執行一律記 `unsupported`、摘要 `unsupported: 本能力只支援 Linux`，不帶值；跨平台共用設定時，這類項目在 macOS 上不會有值。
 
 ### `os` 模組
 
@@ -265,15 +266,60 @@ monitor-agent version
 | `os.net_tx_packets` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
 | `os.net_rx_errors` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
 | `os.net_tx_errors` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.cpu_ticks` | `mode`（string；必填；user、nice、system、idle、iowait、irq、softirq、steal、guest、guest_nice、total） | `number`、`counter`、`ticks`、`since_counter_reset`；`mode` 模式累計的 CPU 時間，單位 USER_HZ（通常 1/100 秒）；total 為 user～steal 八項和（guest 已含在 user、nice） | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設；CPU 離線時首列累計值可能下降 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 首列同名欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 首列同名欄，值落在兩者之間（含端點） |
+| `os.interrupts` | — | `number`、`counter`、`1`、`since_counter_reset`；開機以來的中斷總數 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 的 `intr` 首欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 的 `intr` 首欄，值落在兩者之間（含端點） |
+| `os.context_switches` | — | `number`、`counter`、`1`、`since_counter_reset`；開機以來的 context switch 總數 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 的 `ctxt` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 的 `ctxt`，值落在兩者之間（含端點） |
+| `os.fd_open` | — | `number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/sys/fs/file-nr` 第 1 欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `/proc/sys/fs/file-nr` 第 1 欄；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+| `os.fd_max` | — | `number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/sys/fs/file-max` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源讀值；相等 |
+| `os.swap_total_bytes` | — | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` SwapTotal | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `free -b` Swap total；相等 |
+| `os.swap_free_bytes` | — | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` SwapFree | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `free -b` Swap free；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+| `os.cpu_count` | — | `number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/devices/system/cpu/online` 各區間 CPU 數和 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | `getconf _NPROCESSORS_ONLN`；相等 |
+| `os.os_release` | — | `text`；發行版全名（PRETTY_NAME，已去引號與跳脫） | — | 無 | 讀一個檔或一次 syscall | ✔ `/etc/os-release` 的 PRETTY_NAME；無此檔改讀 `/usr/lib/os-release` | ✘ 本能力只支援 Linux：取自 `/etc/os-release`，macOS 無此檔 | `. /etc/os-release && echo "$PRETTY_NAME"`；相等 |
+| `os.uname` | — | `text`；sysname、nodename、release、version、machine 五欄以空白串接 | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` 五欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -snrvm`；相等 |
+| `os.arch` | — | `text`；硬體架構（machine） | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` machine | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -m`；相等 |
+| `os.hostname` | — | `text`；主機名（nodename） | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` nodename | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -n`；相等 |
+| `os.disk_used_bytes` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` （f_blocks − f_bfree）× f_frsize | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -B1 <path>` Used；差 ≤ 總量 1% |
+| `os.disk_inodes_total` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`1`、`instant`；inode 數不固定的檔案系統（如 btrfs）為 0 | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_files | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -i <path>` Inodes；相等 |
+| `os.disk_inodes_free` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_ffree | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -i <path>` IFree；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+| `os.disk_readonly` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `bool`；真＝所在檔案系統以唯讀掛載 | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_flags 含 ST_RDONLY | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `findmnt -T <path> -no OPTIONS` 首項為 `ro` 時為真；相等 |
+| `os.blk_reads` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`1`、`since_counter_reset`；完成的讀取次數 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 1 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 1 欄，值落在兩者之間（含端點） |
+| `os.blk_writes` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`1`、`since_counter_reset`；完成的寫入次數 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 5 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 5 欄，值落在兩者之間（含端點） |
+| `os.blk_read_bytes` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`bytes`、`since_counter_reset`；讀取 sector 數 × 512 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 3 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 3 欄，值落在兩者之間（含端點） |
+| `os.blk_write_bytes` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`bytes`、`since_counter_reset`；寫入 sector 數 × 512 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 7 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 7 欄，值落在兩者之間（含端點） |
+| `os.blk_read_time_ms` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`ms`、`since_counter_reset`；讀取累計耗時 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 4 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 4 欄，值落在兩者之間（含端點） |
+| `os.blk_write_time_ms` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`ms`、`since_counter_reset`；寫入累計耗時 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 8 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 8 欄，值落在兩者之間（含端點） |
+| `os.blk_io_time_ms` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`ms`、`since_counter_reset`；裝置忙碌累計時間 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 10 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 10 欄，值落在兩者之間（含端點） |
+| `os.blk_weighted_io_time_ms` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`ms`、`since_counter_reset`；各 I/O 等待時間加權累計 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 11 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 11 欄，值落在兩者之間（含端點） |
+| `os.net_rx_dropped` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` 冒號後第 4 欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | 呼叫前後各讀一次 `/proc/net/dev` 冒號後第 4 欄，值落在兩者之間（含端點） |
+| `os.net_tx_dropped` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` 冒號後第 12 欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | 呼叫前後各讀一次 `/proc/net/dev` 冒號後第 12 欄，值落在兩者之間（含端點） |
+| `os.net_operstate` | `interface`（string；必填；介面名） | `text`；核心回報的介面狀態，如 `up`、`down`、`unknown` | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/class/net/<interface>/operstate` | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
+| `os.net_speed_mbps` | `interface`（string；必填；介面名） | `number`、`gauge`、`Mbit/s`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/sys/class/net/<interface>/speed` 可讀且非負時取該值，否則 `unsupported`（摘要「速率未知」） | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
+| `os.net_type` | `interface`（string；必填；介面名） | `number`、`gauge`、`1`、`instant`；ARPHRD 代碼，如 1 為 Ethernet | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/class/net/<interface>/type` | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
+| `os.discover_mounts` | — | `json`；依第一欄排序的 JSON 陣列，元素 `{"path","fstype"}`，無實例為 `[]`；已套預設排除 | — | 無 | 讀一個檔，每個候選掛載點一次 statx | 條件：`/proc/self/mountinfo`，以 statx 的 mount ID 濾掉被遮蔽者；核心不支援 `STATX_MNT_ID`（5.8 以前）時 `unsupported` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
+| `os.discover_interfaces` | — | `json`；依第一欄排序的 JSON 陣列，元素 `{"interface"}`，無實例為 `[]`；已套預設排除 | — | 無 | 讀一個檔，每個介面一次 lstat | ✔ `/proc/net/dev`，留 `/sys/class/net/<名稱>/device` 存在者 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
+| `os.discover_block_devices` | — | `json`；依第一欄排序的 JSON 陣列，元素 `{"device"}`，無實例為 `[]`；已套預設排除 | — | 無 | 讀一個目錄 | ✔ `/sys/block`（整顆裝置，不含分割區） | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
 
 - 容差：`mem_total_bytes` 相等與 `net_*` 前後界由資料源決定；其餘容差是依指令輸出精度與讀取時間差推演的預設值，未經實測，實測超出時回修目錄。
 - 動態值（cpu、load、free、uptime）只在指令讀取時刻與該筆 `observed_at` 落在同一取樣窗口時比對；對不齊的樣本重取，不判失敗。
+- `cpu_ticks`、`interrupts`、`context_switches` 交開機以來的累計值，不在收集器算比率；各模式使用率與每秒次數由中央依觀測時間推導，式子見設計 README〈中央義務〉。`cpu_usage` 照舊是單次比率（100 − idle − iowait）。
+- 「區間外擴 max(3, 5%)」與「相等」的容差同屬推演預設值；主機層資訊類能力讀不到來源、格式不符或缺 PRETTY_NAME 時記 `source_unreadable`。
+- `blk_*` 的 `device` 填 `/sys/block` 下的整顆裝置名（如 `sda`、`nvme0n1`），不在其中記 `device_not_found`；`net_operstate`、`net_speed_mbps`、`net_type` 的介面目錄不存在記 `interface_not_found`。`blk_*` 的 sector 固定以 512 bytes 換算。
+- 探索（`discover_*`）是選用的：不設這類項目時行為與設定版本都不受影響。清單元素的欄位名就是量測能力的參數名，依清單展開量測屬中央，收集器只交清單。預設排除規則固定、不能以參數覆寫；被排除的實例仍可在量測能力中逐一指定，多收的由中央再篩：
+  - 掛載點：只留類型為 ext2、ext3、ext4、xfs、btrfs、zfs、jfs、reiserfs 者；不列 `/dev`、`/proc`、`/sys`、`/run`、`/var/lib/docker`、`/var/lib/containers`、`/var/lib/kubelet` 下的掛載點；同一路徑被後掛者蓋住的不列，收集器帳號 statx 不到的也不列。
+  - 網卡：只留 `/sys/class/net/<名稱>/device` 存在者（實體或虛擬機 NIC），因此不列 `lo`、veth、bridge、tun、dummy、bond、vlan；bond 與 vlan 的底層 NIC 已在清單中，要看時逐一指定。
+  - 區塊裝置：不列名稱以 `loop`、`ram`、`zram`、`dm-`、`md`、`nbd`、`sr`、`fd` 起頭者。
+  - 來源讀不到記 `source_unreadable`；核心 5.8 以前沒有 `STATX_MNT_ID`，`discover_mounts` 記 `unsupported`，改以 `disk_*` 逐一指定。
 
 ### `process` 模組
 
 | 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
 |------|------|--------|----------|--------|------|-------|-------------|----------|
 | `process.alive` | `name`（string；必填；1～15 bytes，完全相符） | `bool`；真＝至少一個非 zombie 程序的程序名等於 `name` | — | 無 | 掃描全部程序 | ✔ `/proc/<pid>/comm`、`stat` 狀態欄 | ✔ sysctl `kern.proc.all`（`p_comm`、`p_stat`） | `pgrep -x <name>` 的 exit code |
+| `process.count` | — | `number`、`gauge`、`1`、`instant`；程序數，含 zombie | — | 無 | 掃描全部程序 | ✔ `/proc` 下數字目錄數 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `ls -d /proc/[0-9]*` 計數；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+| `process.running_count` | — | `number`、`gauge`、`1`、`instant`；狀態為 R 的程序數 | — | 無 | 掃描全部程序 | ✔ `/proc/<pid>/stat` 狀態欄為 R 者 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `ps -eo stat=` 中 R 開頭者計數；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+| `process.max` | — | `number`、`gauge`、`1`、`instant`；程序 ID 上限 | — | 無 | 讀一個檔 | ✔ `/proc/sys/kernel/pid_max` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源讀值；相等 |
+
+- `process.count`、`process.running_count` 在 `/proc` 以 hidepid 掛載、看不到其他帳號的程序時記 `process_visibility_restricted`，不記不完整的計數；`process.max` 不受影響。
 
 ### `network` 模組
 

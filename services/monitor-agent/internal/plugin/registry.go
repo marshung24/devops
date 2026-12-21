@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"runtime"
 	"sync"
 )
 
@@ -65,6 +66,7 @@ type instance struct {
 // 用法：Config 層呼叫 Validate；Daemon 層在設定生效後呼叫 Reconcile，項目到點呼叫 Collect，停機呼叫 Close。
 type Registry struct {
 	regs    map[string]Registration // 建構後唯讀
+	goos    string                  // 平台閘門所依平台，預設 runtime.GOOS；測試可改
 	gen     genState
 	mu      sync.Mutex // 保護 modules 與各 instance 的 inflight、retired
 	modules map[string]*instance
@@ -72,8 +74,19 @@ type Registry struct {
 
 // NewRegistry 以模組註冊項建立註冊表；正式組裝傳 Builtins()，測試可傳替身。
 func NewRegistry(regs map[string]Registration) *Registry {
-	return &Registry{regs: maps.Clone(regs), modules: map[string]*instance{}}
+	return &Registry{regs: maps.Clone(regs), goos: runtime.GOOS, modules: map[string]*instance{}}
 }
+
+// linuxOnly 是目錄 macOS 欄為 ✘ 的能力集合（<module>.<capability>），首次使用時由目錄算出
+var linuxOnly = sync.OnceValue(func() map[string]bool {
+	m := map[string]bool{}
+	for _, c := range Catalog() {
+		if c.Darwin.Level == LevelUnsupported {
+			m[c.FullName()] = true
+		}
+	}
+	return m
+})
 
 // Validate 驗證模組項目參數，回逐項錯誤，空表示合格；不建立模組、不做 I/O。
 func (r *Registry) Validate(module, capability string, params map[string]any) []ParamError {
@@ -84,10 +97,14 @@ func (r *Registry) Validate(module, capability string, params map[string]any) []
 	return reg.Validate(capability, params)
 }
 
-// Collect 呼叫模組取值；不外拋 panic，ctx 已結束時回 error（reason canceled）。
+// Collect 呼叫模組取值；不外拋 panic，ctx 已結束時回 error（reason canceled），macOS 上 Linux 限定能力回 unsupported。
 func (r *Registry) Collect(ctx context.Context, req Request) (out Outcome) {
 	if ctx.Err() != nil {
 		return Fail(KindError, ReasonCanceled, ctx.Err().Error())
+	}
+	// 平台閘門（D02-FL01）：macOS 上只支援 Linux 的能力不建模組、直接回不支援
+	if r.goos == "darwin" && linuxOnly()[req.Module+"."+req.Capability] {
+		return Fail(KindUnsupported, reasonUnsupported, "本能力只支援 Linux")
 	}
 
 	// panic 隔離：作廢該實例（前次樣本隨之清空），下次呼叫重建；建立時 panic 則 inst 為 nil
