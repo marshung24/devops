@@ -80,4 +80,5 @@ tools/run.sh up zabbix-server <ssh 主機>
 |---|---|
 | 網頁 404 | 來源不在私有網段或 NetBird；`ZABBIX_DOMAIN` 與瀏覽器網址不同；traefik 未啟動 |
 | proxy 的 Last seen 不更新 | 本主機連不到受管主機 proxy port（受管端 README〈連通測試〉）；PSK 身分或金鑰兩邊不一致；受管端 `ZBX_SERVER_HOST` 沒列本主機的來源位址（受管端 log 有 `connection from ... rejected`） |
-| 信沒寄出 | Reports › Action log 看失敗原因：`oauth2.googleapis.com ... HTTP 400` 多為 refresh token 失效或被撤銷，需重新授權後更新 `{$GMAIL.REFRESH_TOKEN}`；`gmail.googleapis.com ... HTTP 403` 為授權範圍不足 |
+| proxy 間歇離線數分鐘後自行恢復 | `docker compose logs server` 有連 proxy 失敗（TLS 握手被重置或逾時），但受管端 README〈連通測試〉的 `nc -zv` TCP 連得上：查同時段走同一路徑的其他服務或探測是否也逾時，是的話屬網路路徑中斷，找網路維運，受管端不用處理。資料留在 proxy，恢復後補齊 |
+| 信沒寄出 | Reports › Action log 看失敗原因（媒體類型重試 3 次、間隔 10 秒後才記失敗）：`oauth2.googleapis.com ... HTTP 400: invalid_grant` 為 refresh token 失效或被撤銷，需重新授權後更新 `{$GMAIL.REFRESH_TOKEN}`；`invalid_client` 為 client ID 或 secret 錯誤；`gmail.googleapis.com ... HTTP 403` 為授權範圍不足 |

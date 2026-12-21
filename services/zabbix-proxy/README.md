@@ -45,6 +45,8 @@ docker run --rm --network zabbix-server_backend alpine nc -zv -w 5 <受管主機
 
 受管端印出的 `from ...` 位址就是要填進 `ZBX_SERVER_HOST` 的值。中央顯示逾時或拒絕，表示防火牆未放行。
 
+經 VPN 等 NAT 路徑時，印出的可能是路由器的位址，同一路徑的其他來源也會是它；這時來源限制擋不住它們，只靠 PSK（設計文件〈5. 風險與回復〉）。
+
 ## 自定義項目
 
 四種方式，頻率都在中央項目的 Update interval 設定，逾時預設 3 秒。鍵名用 `custom.<目標>.<量測>`。
@@ -95,7 +97,7 @@ docker exec zabbix-agent2 zabbix_agent2 -t custom.host.uptime
 | 目的 | 指令 |
 |---|---|
 | 看 log | `docker compose logs -f proxy`（`agent2` 同） |
-| 試取 agent2 的值 | `docker exec zabbix-agent2 zabbix_agent2 -t <鍵>` |
+| 試取 agent2 的值 | `docker exec zabbix-agent2 zabbix_agent2 -t <鍵>`；少數鍵（例：`system.cpu.num`）測試模式回 `ZBX_NODATA`，改看中央 Latest data |
 | 升級 | 改 `proxy/Dockerfile`、`agent2/Dockerfile` 的版本（須與中央同一大版），同步後 `docker compose up -d --build` |
 | 換 PSK | 改 `.env` 的 `ZBX_TLSPSK`，同步後 `docker compose up -d proxy`，再到中央改同一組 |
 
@@ -105,7 +107,7 @@ docker exec zabbix-agent2 zabbix_agent2 -t custom.host.uptime
 
 | 現象 | 檢查 |
 |---|---|
-| 中央 Last seen 不更新 | `docker compose logs proxy`：有 `connection from "<位址>" rejected` 表示 `ZBX_SERVER_HOST` 沒列該位址；有 TLS／PSK 錯誤表示兩邊 PSK 不一致；沒有任何連入紀錄表示中央連不到（〈連通測試〉） |
+| 中央 Last seen 不更新 | `docker compose logs proxy`：有 `connection from "<位址>" rejected` 表示 `ZBX_SERVER_HOST` 沒列該位址；有 `TLS handshake ... binder does not verify` 表示兩邊 PSK 不一致，改回一致後資料會補齊；`Message from <位址> is missing header` 是未加密或非 Zabbix 協定的連線，已被忽略；沒有任何連入紀錄表示中央連不到（〈連通測試〉） |
 | 主機 Availability 紅 | agent2 未啟動；中央主機介面不是 `127.0.0.1:10050`；`docker exec zabbix-agent2 zabbix_agent2 -t agent.ping` |
-| 自定義項目不支援 | 中央項目顯示的原因；`docker exec zabbix-agent2 zabbix_agent2 -t <鍵>` 試跑；改了 `*.conf` 要重啟 agent2 |
+| 自定義項目不支援 | 中央項目顯示的原因：`Unsupported item key` 為鍵未在 `*.conf` 宣告（`system.run` 也是這個）；`Timeout occurred while gathering data` 為腳本超過逾時（預設 3 秒）。`docker exec zabbix-agent2 zabbix_agent2 -t <鍵>` 試跑；改了 `*.conf` 要重啟 agent2 |
 | SQL 項目失敗 | `Driver=` 名稱要是 `PostgreSQL` 或 `MariaDB`；`docker exec zabbix-proxy odbcinst -q -d` 列出可用驅動 |
