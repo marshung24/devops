@@ -49,6 +49,7 @@ tools/run.sh up hes-proxy-watcher myhost
 | 查未寄出的信 | 同上，SQL 改 `select * from notification where status='pending'` |
 | 清空紀錄 | `docker compose down && docker volume rm hes-proxy-watcher_data && docker compose up -d` |
 | 改儀表板頁面 | 頁面在 `watcher/static/index.html`（單檔、無建置步驟），API 在 `watcher/web.py`，規格見 docs §4；靜態檔在啟動時載入，改完要重建容器。導覽錨點是 `data-tour-id`，改版面時一併檢查導覽步驟，流程實質改變才升 `TOUR_VERSION` |
+| 驗證故障信與恢復信 | 依「改 `.env` 後套用」把 `FRONTEND_MARKER` 改成不存在的字串，預設約 10 分鐘內收到前端故障信；還原後約 4 分鐘內收到恢復信。🚫 不用錯誤密碼製造登入失敗（原因見 docs §6「登入副作用」） |
 | 跑單元測試（本機） | `cd services/hes-proxy-watcher && python3 -m unittest discover -s tests -v` |
 
 ## 排障
@@ -58,7 +59,7 @@ tools/run.sh up hes-proxy-watcher myhost
 | NiFi `pg:COUNT_EXCEEDED` | PG 內有停止或無效元件，到 NiFi 畫面查；確認為常態時調 `NIFI_MAX_STOPPED`／`NIFI_MAX_INVALID` |
 | NiFi `pg:FIELD_MISSING:*` 或 `HTTP_404` | `NIFI_PG_ID` 錯誤或 NiFi 版本回應格式不同 |
 | NiFi 原因「磁碟門檻超標（背壓風險）」 | content／flowfile repository 所在磁碟用量超過門檻，清理磁碟或 archive |
-| `TIMEOUT`／`CONNECT` | 容器連不到受測主機：查主機路由、vpn-router 與受測主機服務 |
+| `TIMEOUT`／`CONNECT` | 容器連不到受測主機：查主機路由、vpn-router 與受測主機服務。所有對象幾乎同時逾時、之後一起恢復時，多半是 watcher 到受測主機的網路路徑中斷而非服務故障，可比對同時段走其他 port 的監控；路徑恢復後各對象自動結束事故並寄恢復信 |
 | `TLS_VERIFY` | `TLS_VERIFY=true` 但受測入口是自簽憑證；改回 `false` |
 | 登入 `login:ERROR_PASSWD_WRONG` | 帳號改了密碼：更新 `.env` 並重建容器；錯誤密碼會被受測系統存進 login history，先手動確認新密碼 |
 | 儀表板某區塊顯示「載入失敗」 | 該區塊的 API 失敗，其他區塊照常（失敗不連坐）；看 `docker compose logs watcher` 的 `[web]` 行 |
