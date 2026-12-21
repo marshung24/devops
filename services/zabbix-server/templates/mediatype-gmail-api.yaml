@@ -1,0 +1,83 @@
+zabbix_export:
+  version: '8.0'
+  media_types:
+    - name: 'Gmail API'
+      type: WEBHOOK
+      parameters:
+        - name: client_id
+          value: '{$GMAIL.CLIENT_ID}'
+        - name: client_secret
+          value: '{$GMAIL.CLIENT_SECRET}'
+        - name: refresh_token
+          value: '{$GMAIL.REFRESH_TOKEN}'
+        - name: to
+          value: '{ALERT.SENDTO}'
+        - name: subject
+          value: '{ALERT.SUBJECT}'
+        - name: message
+          value: '{ALERT.MESSAGE}'
+      attempts: '3'
+      attempt_interval: 10s
+      script: |
+        // 經 Gmail API 寄一封純文字信：refresh token 換 access token，再 users.messages.send
+        // 輸入 value：JSON，欄位見 parameters；失敗時 throw，訊息顯示在 Action log
+        var p = JSON.parse(value);
+
+        // RFC 4648 base64url，Gmail API 的 raw 欄位要求
+        function b64url(s) {
+            return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+
+        // 送出請求，非 2xx 即丟出帶狀態碼與回應的錯誤
+        function post(url, type, body, token) {
+            var r = new HttpRequest();
+            r.addHeader('Content-Type: ' + type);
+            if (token) r.addHeader('Authorization: Bearer ' + token);
+            var resp = r.post(url, body);
+            var st = r.getStatus();
+            if (st < 200 || st >= 300) throw url + ' HTTP ' + st + ': ' + resp;
+            return JSON.parse(resp);
+        }
+
+        var tok = post('https://oauth2.googleapis.com/token', 'application/x-www-form-urlencoded',
+            'grant_type=refresh_token&client_id=' + encodeURIComponent(p.client_id) +
+            '&client_secret=' + encodeURIComponent(p.client_secret) +
+            '&refresh_token=' + encodeURIComponent(p.refresh_token)).access_token;
+
+        // 主旨用 RFC 2047 編碼、本文 base64，支援中文；btoa 以 UTF-8 編碼字串
+        var mime = 'To: ' + p.to + '\r\n' +
+            'Subject: =?UTF-8?B?' + btoa(p.subject) + '?=\r\n' +
+            'MIME-Version: 1.0\r\n' +
+            'Content-Type: text/plain; charset=UTF-8\r\n' +
+            'Content-Transfer-Encoding: base64\r\n\r\n' +
+            btoa(p.message);
+
+        var sent = post('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', 'application/json',
+            JSON.stringify({raw: b64url(mime)}), tok);
+        return sent.id;
+      timeout: 30s
+      description: '經 Gmail API（OAuth refresh token）寄告警信；憑證放全域 Secret 巨集 {$GMAIL.CLIENT_ID}、{$GMAIL.CLIENT_SECRET}、{$GMAIL.REFRESH_TOKEN}。'
+      message_templates:
+        - event_source: TRIGGERS
+          operation_mode: PROBLEM
+          subject: 'Problem: {EVENT.NAME}'
+          message: |
+            Problem started at {EVENT.TIME} on {EVENT.DATE}
+            Problem name: {EVENT.NAME}
+            Host: {HOST.NAME}
+            Severity: {EVENT.SEVERITY}
+            Operational data: {EVENT.OPDATA}
+            Original problem ID: {EVENT.ID}
+            {TRIGGER.URL}
+        - event_source: TRIGGERS
+          operation_mode: RECOVERY
+          subject: 'Resolved in {EVENT.DURATION}: {EVENT.NAME}'
+          message: |
+            Problem started at {EVENT.TIME} on {EVENT.DATE}
+            Problem has been resolved at {EVENT.RECOVERY.TIME} on {EVENT.RECOVERY.DATE}
+            Problem name: {EVENT.NAME}
+            Problem duration: {EVENT.DURATION}
+            Host: {HOST.NAME}
+            Severity: {EVENT.SEVERITY}
+            Original problem ID: {EVENT.ID}
+            {TRIGGER.URL}

@@ -44,7 +44,7 @@ services:
       ZBX_PROXYDATAFREQUENCY: ${ZBX_PROXYDATAFREQUENCY:-60}
       ZBX_PROXYCONFIGFREQUENCY: ${ZBX_PROXYCONFIGFREQUENCY:-300}
       ZBX_STARTPROXYPOLLERS: ${ZBX_STARTPROXYPOLLERS:-1}
-    # Server 只主動連出到各 proxy 與寄信伺服器，不 publish port
+    # Server 只主動連出到各 proxy 與 Google API（寄告警信），不 publish port
     cpus: 1
     mem_limit: 1g
     logging: *logging
