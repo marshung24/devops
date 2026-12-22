@@ -388,6 +388,59 @@ args = ["/etc/hostname"]
 value_type = "bool"
 ```
 
+**範本**：自寫 script 時從 [scripts/templates/](scripts/templates/) 複製對應語言的檔案（`template.sh`、`template.js`、`template.py`、`template.php`，分別需 bash、Node.js、Python 3、PHP CLI），改用法檢查與 `measure` 即可；失敗處理、stdout 只印一個值、逾時與機密的讀法已依本節寫好。範本本身以 `number` 輸出 `args` 第一個目錄的項目數（含隱藏檔）。
+
+### 隨附 script
+
+通用流程放在 [scripts/](scripts/)，隨服務目錄同步到主機；特定應用的 URL、欄位名與成功條件只寫在主機的項目設定，帳密以 secret 引用傳入，不進 repo。安裝：`sudo install -D -m 0755 -o root -g root scripts/<檔名> /usr/local/libexec/monitor-agent/<檔名>`（目錄與檔案須為 root 所有、他人不可寫）。
+
+**`http-login-check.py`**：先以 JSON POST 登入取 token，再帶 `Authorization: Bearer <token>` GET 一個需登入的端點，兩段都符合條件才算通過。只用 Python 3 標準函式庫。
+
+- **副作用**：每次執行都真的登入一次，受測系統通常會留下登入紀錄；帳密錯誤時可能觸發鎖帳，週期不要設太短。
+- **參數**（`args`，皆非機密）：
+
+  | 參數 | 必填 | 說明 |
+  |------|------|------|
+  | `--login-url <URL>` | ✔ | 登入端點，POST JSON `{<帳號欄>: 帳號, <密碼欄>: 密碼}` |
+  | `--token <JSON Pointer>` | ✔ | 登入回應中 token 的位置（RFC 6901，例：`/token`），須為非空字串 |
+  | `--check-url <URL>` | ✔ | 登入後要驗的端點；`{user}` 會換成 URL 編碼後的帳號 |
+  | `--expect <Pointer>=<值>` | | 登入回應該位置須為字串且等於該值，可重複 |
+  | `--check-expect <Pointer>=<值>` | | 同上，用於檢查端點的回應 |
+  | `--check-object <Pointer>` | | 檢查端點回應該位置須為 JSON 物件，可重複 |
+  | `--user-field`、`--password-field` | | 登入 JSON 的帳號、密碼欄名，預設 `username`、`password` |
+  | `--insecure` | | 不驗證伺服器憑證（自簽憑證用）；預設以系統 CA 驗證 |
+  | `--ca-file <路徑>` | | 以指定 CA 驗證，不可與 `--insecure` 併用 |
+
+- **環境變數**（項目 `env`，以 secret 引用）：`LOGIN_USER`、`LOGIN_PASSWORD`。
+- **輸出**：`value_type = "json"`，exit 0。通過為 `{"ok":true}`；不通過為 `{"ok":false,"stage":"login"|"check","code":<代碼>}`，條件不符時另帶 `"actual"`（實際值，最多 64 字元）。token 與帳密不會出現在任何輸出。
+
+  | 代碼 | 意義 |
+  |------|------|
+  | `HTTP_<狀態碼>` | 非 2xx；不跟隨導向，3xx 也是此代碼 |
+  | `TIMEOUT`、`CONNECT`、`TLS` | 逾時、連線失敗、憑證驗證失敗 |
+  | `BAD_JSON` | 回應不是 JSON 或超過 1 MiB |
+  | `EXPECT:<Pointer>` | 條件不符或該位置不存在 |
+  | `NO_TOKEN` | token 位置不存在或不是非空字串 |
+  | `NOT_OBJECT:<Pointer>` | 該位置不是 JSON 物件 |
+
+- **逾時**：兩段請求共用項目逾時（`MONITOR_AGENT_TIMEOUT_MS`）的 90%，留餘裕讓 script 自己回報 `TIMEOUT`，不被收集器強制終止。
+- **錯誤**：參數錯誤或缺環境變數時 stderr 印原因、exit 2，記為 `nonzero_exit`。
+- **測試**：`cd services/monitor-agent/scripts && python3 -m unittest discover -s tests -v`（本機 HTTP 伺服器模擬，未涵蓋 HTTPS 憑證驗證）。
+
+```toml
+[[item]]
+id = "app.login"
+interval_minutes = 5
+timeout_seconds  = 30
+script = "/usr/local/libexec/monitor-agent/http-login-check.py"
+args = ["--login-url", "https://app.lan.example.com/api/login", "--user-field", "login",
+        "--expect", "/status=ok", "--token", "/token",
+        "--check-url", "https://app.lan.example.com/api/users/{user}", "--check-expect", "/status=ok",
+        "--check-object", "/profile", "--insecure"]
+env = { LOGIN_USER = { secret_file = "secrets/app-user" }, LOGIN_PASSWORD = { secret_file = "secrets/app-password" } }
+value_type = "json"
+```
+
 ## 暫存上限
 
 暫存檔是 `agent.state_dir/store.db`（旁有 SQLite 的 `-wal`、`-shm`）。結果只在中央 ACK 後刪除，超過上限是唯一例外。
