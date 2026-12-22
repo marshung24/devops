@@ -3,6 +3,7 @@ package plugin
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -10,7 +11,7 @@ import (
 // readmePath 是服務 README，相對於本套件目錄
 const readmePath = "../../README.md"
 
-// TestReadmeCatalog 對帳 README〈模組〉的能力列與 Catalog()：逐列、同序、文字完全一致（T01-TC14）
+// TestReadmeCatalog 對帳 README〈模組〉的模組標題、分類標題與能力列和 Catalog()：逐行、同序、文字完全一致
 func TestReadmeCatalog(t *testing.T) {
 	raw, err := os.ReadFile(readmePath)
 	if err != nil {
@@ -18,11 +19,20 @@ func TestReadmeCatalog(t *testing.T) {
 	}
 	got := readmeCapabilityRows(t, string(raw))
 	var want []string
+	var module, category string
 	for _, c := range Catalog() {
+		if c.Module != module {
+			module, category = c.Module, ""
+			want = append(want, "### `"+module+"` 模組")
+		}
+		if c.Category != category {
+			category = c.Category
+			want = append(want, "#### "+category)
+		}
 		want = append(want, renderRow(c))
 	}
 	if len(got) != len(want) {
-		t.Errorf("README 能力列 %d 列，目錄 %d 列", len(got), len(want))
+		t.Errorf("README 標題與能力列 %d 行，目錄 %d 行", len(got), len(want))
 	}
 	for i := 0; i < len(got) || i < len(want); i++ {
 		var g, w string
@@ -48,12 +58,28 @@ func TestCatalogInvariants(t *testing.T) {
 		t.Errorf("能力數 %d，規格為 67", len(cat))
 	}
 	linuxOnlyCount := 0
-	for _, c := range cat {
+	for i, c := range cat {
 		n := c.FullName()
 		if seen[n] {
 			t.Errorf("%s: 重複", n)
 		}
 		seen[n] = true
+		// 導覽欄位（D02-IF06）：標題、簡述必填；分類須在該模組宣告的分類內，不分類的模組為空
+		if c.Title == "" || c.Definition == "" {
+			t.Errorf("%s: 標題或簡述缺漏", n)
+		}
+		cats := CatalogCategories(c.Module)
+		if (cats == nil) != (c.Category == "") || cats != nil && !slices.Contains(cats, c.Category) {
+			t.Errorf("%s: 分類 %q 不在模組宣告的分類內", n, c.Category)
+		}
+		// 列序：模組名升冪、分類依宣告順序、分類內能力名升冪
+		if i > 0 {
+			p := cat[i-1]
+			pi, ci := slices.Index(cats, p.Category), slices.Index(cats, c.Category)
+			if p.Module > c.Module || p.Module == c.Module && (pi > ci || pi == ci && p.Name >= c.Name) {
+				t.Errorf("%s: 列序錯誤，排在 %s 之後", n, p.FullName())
+			}
+		}
 		if !name.MatchString(c.Module) || !name.MatchString(c.Name) {
 			t.Errorf("%s: 名稱非 snake_case", n)
 		}
@@ -92,6 +118,9 @@ func TestCatalogInvariants(t *testing.T) {
 			}
 		}
 	}
+	if len(catalogNav()) != len(cat) {
+		t.Errorf("導覽表 %d 項，目錄 %d 項；導覽表有不存在的能力", len(catalogNav()), len(cat))
+	}
 	if linuxOnlyCount != 35 {
 		t.Errorf("macOS ✘ 能力 %d 項，規格為 35", linuxOnlyCount)
 	}
@@ -106,7 +135,7 @@ func TestCatalogInvariants(t *testing.T) {
 	}
 }
 
-// readmeCapabilityRows 取 README〈模組〉在〈自訂 script 規約〉之前、以 "| `" 開頭的表格列
+// readmeCapabilityRows 取 README〈模組〉在〈自訂 script 規約〉之前的模組標題（"### `"）、分類標題（"#### "）與能力列（"| `"）
 func readmeCapabilityRows(t *testing.T, readme string) []string {
 	start := strings.Index(readme, "\n## 模組\n")
 	end := strings.Index(readme, "\n### 自訂 script 規約\n")
@@ -115,7 +144,7 @@ func readmeCapabilityRows(t *testing.T, readme string) []string {
 	}
 	var rows []string
 	for _, line := range strings.Split(readme[start:end], "\n") {
-		if strings.HasPrefix(line, "| `") {
+		if strings.HasPrefix(line, "| `") || strings.HasPrefix(line, "### `") || strings.HasPrefix(line, "#### ") {
 			rows = append(rows, line)
 		}
 	}
@@ -125,7 +154,7 @@ func readmeCapabilityRows(t *testing.T, readme string) []string {
 // renderRow 把一列目錄排成 README 表格列；欄序：能力、參數、值語意、重設來源、副作用、成本、Linux、macOS arm64、比對基準
 func renderRow(c CatalogEntry) string {
 	cells := []string{
-		"`" + c.FullName() + "`",
+		"`" + c.FullName() + "`<br>" + c.Title,
 		renderParams(c.Params),
 		renderSemantics(c),
 		orDash(c.ResetSource),
@@ -174,11 +203,7 @@ func renderSemantics(c CatalogEntry) string {
 			fs = append(fs, "`"+f+"`")
 		}
 	}
-	s := strings.Join(fs, "、")
-	if c.Definition != "" {
-		s += "；" + c.Definition
-	}
-	return s
+	return c.Definition + "<br>" + strings.Join(fs, "、")
 }
 
 // renderSupport 排成 ✔／✘／條件 加資料源

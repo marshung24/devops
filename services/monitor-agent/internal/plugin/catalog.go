@@ -58,12 +58,14 @@ type ParamSpec struct {
 type CatalogEntry struct {
 	Module      string
 	Name        string // 能力名，不含模組前綴
+	Category    string // 模組內的閱讀分類；不分類的模組為空
+	Title       string // 人讀短名
 	Params      []ParamSpec
 	ValueType   string // bool、number、text、json 或 ItemDeclared
 	Kind        string // gauge、counter 或 ItemDeclared
 	Unit        string
 	Window      string // instant、since_previous_sample、moving_average:<秒>、since_counter_reset 或 ItemDeclared
-	Definition  string // 值語意補充說明
+	Definition  string // 簡述：以自然語言說明回傳什麼，必填
 	ResetSource string // 只 counter 有
 	SideEffect  string // 對目標或主機的影響
 	Cost        string // 每次呼叫的開銷
@@ -75,7 +77,7 @@ type CatalogEntry struct {
 // FullName 回傳 <module>.<capability>
 func (c CatalogEntry) FullName() string { return c.Module + "." + c.Name }
 
-// Catalog 回傳全部能力，依模組與規格列序；每次呼叫產生新副本，呼叫端修改不影響目錄
+// Catalog 回傳全部能力，依 catalogLess 列序；每次呼叫產生新副本，呼叫端修改不影響目錄
 func Catalog() []CatalogEntry {
 	return buildCatalog()
 }
@@ -90,16 +92,137 @@ func CatalogLookup(module, capability string) (CatalogEntry, bool) {
 	return CatalogEntry{}, false
 }
 
-// buildCatalog 組出整份目錄；以函式回傳新切片，避免暴露可變的套件層級變數
+// buildCatalog 組出整份目錄並依 catalogLess 排序；以函式回傳新切片，避免暴露可變的套件層級變數
 func buildCatalog() []CatalogEntry {
-	var cs []CatalogEntry
-	cs = append(cs, catalogOS()...)
-	cs = append(cs, catalogProcess()...)
-	cs = append(cs, catalogNetwork()...)
-	cs = append(cs, catalogHTTP()...)
-	cs = append(cs, catalogNiFi()...)
-	cs = append(cs, catalogFile()...)
+	cs := slices.Concat(catalogOS(), catalogProcess(), catalogNetwork(), catalogHTTP(), catalogNiFi(), catalogFile())
+	nav := catalogNav()
+	for i := range cs {
+		n := nav[cs[i].FullName()]
+		cs[i].Category, cs[i].Title = n.category, n.title
+	}
+	slices.SortStableFunc(cs, catalogLess)
 	return cs
+}
+
+// catalogLess 是目錄列序：模組名升冪 → 分類依 CatalogCategories 宣告順序 → 能力名升冪
+func catalogLess(a, b CatalogEntry) int {
+	if c := strings.Compare(a.Module, b.Module); c != 0 {
+		return c
+	}
+	cats := CatalogCategories(a.Module)
+	if c := slices.Index(cats, a.Category) - slices.Index(cats, b.Category); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Name, b.Name)
+}
+
+// CatalogCategories 回傳模組的分類與閱讀順序；不分類的模組回 nil
+func CatalogCategories(module string) []string {
+	switch module {
+	case "os":
+		return []string{"主機資訊與運行時間", "CPU、負載與排程", "記憶體與 Swap", "檔案描述符", "檔案系統容量與狀態", "區塊裝置 I/O", "網路介面"}
+	case "nifi":
+		return []string{"Process Group 狀態與佇列", "Repository 容量"}
+	}
+	return nil
+}
+
+// navText 是一個能力的分類與標題
+type navText struct{ category, title string }
+
+// catalogNav 回傳各能力的分類與標題，鍵為 <module>.<capability>；不分類的模組 category 為空
+func catalogNav() map[string]navText {
+	const (
+		host = "主機資訊與運行時間"
+		cpu  = "CPU、負載與排程"
+		mem  = "記憶體與 Swap"
+		fd   = "檔案描述符"
+		fs   = "檔案系統容量與狀態"
+		blk  = "區塊裝置 I/O"
+		net  = "網路介面"
+		pg   = "Process Group 狀態與佇列"
+		repo = "Repository 容量"
+	)
+	return map[string]navText{
+		"os.arch":           {host, "硬體架構"},
+		"os.hostname":       {host, "主機名"},
+		"os.os_release":     {host, "作業系統發行版"},
+		"os.uname":          {host, "核心與系統識別"},
+		"os.uptime_seconds": {host, "開機以來時間"},
+
+		"os.context_switches": {cpu, "Context switch 累計"},
+		"os.cpu_count":        {cpu, "線上 CPU 數"},
+		"os.cpu_ticks":        {cpu, "各模式 CPU 時間累計"},
+		"os.cpu_usage":        {cpu, "CPU 使用率"},
+		"os.interrupts":       {cpu, "中斷累計"},
+		"os.load_1m":          {cpu, "1 分鐘負載"},
+		"os.load_5m":          {cpu, "5 分鐘負載"},
+		"os.load_15m":         {cpu, "15 分鐘負載"},
+
+		"os.mem_available_bytes": {mem, "可用記憶體"},
+		"os.mem_total_bytes":     {mem, "實體記憶體總量"},
+		"os.mem_used_percent":    {mem, "記憶體使用率"},
+		"os.swap_free_bytes":     {mem, "Swap 剩餘"},
+		"os.swap_total_bytes":    {mem, "Swap 總量"},
+
+		"os.fd_max":  {fd, "檔案描述符上限"},
+		"os.fd_open": {fd, "已配置檔案描述符"},
+
+		"os.discover_mounts":   {fs, "列出掛載點"},
+		"os.disk_free_bytes":   {fs, "檔案系統可用空間"},
+		"os.disk_inodes_free":  {fs, "可用 inode"},
+		"os.disk_inodes_total": {fs, "inode 總數"},
+		"os.disk_readonly":     {fs, "唯讀掛載"},
+		"os.disk_total_bytes":  {fs, "檔案系統總容量"},
+		"os.disk_used_bytes":   {fs, "檔案系統已用空間"},
+		"os.disk_used_percent": {fs, "檔案系統使用率"},
+
+		"os.blk_io_time_ms":          {blk, "裝置忙碌時間累計"},
+		"os.blk_read_bytes":          {blk, "讀取位元組累計"},
+		"os.blk_read_time_ms":        {blk, "讀取耗時累計"},
+		"os.blk_reads":               {blk, "讀取次數累計"},
+		"os.blk_weighted_io_time_ms": {blk, "加權 I/O 時間累計"},
+		"os.blk_write_bytes":         {blk, "寫入位元組累計"},
+		"os.blk_write_time_ms":       {blk, "寫入耗時累計"},
+		"os.blk_writes":              {blk, "寫入次數累計"},
+		"os.discover_block_devices":  {blk, "列出區塊裝置"},
+
+		"os.discover_interfaces": {net, "列出網卡"},
+		"os.net_operstate":       {net, "網卡狀態"},
+		"os.net_rx_bytes":        {net, "接收位元組累計"},
+		"os.net_rx_dropped":      {net, "接收丟包累計"},
+		"os.net_rx_errors":       {net, "接收錯誤累計"},
+		"os.net_rx_packets":      {net, "接收封包累計"},
+		"os.net_speed_mbps":      {net, "網卡速率"},
+		"os.net_tx_bytes":        {net, "傳送位元組累計"},
+		"os.net_tx_dropped":      {net, "傳送丟包累計"},
+		"os.net_tx_errors":       {net, "傳送錯誤累計"},
+		"os.net_tx_packets":      {net, "傳送封包累計"},
+		"os.net_type":            {net, "網卡類型"},
+
+		"process.alive":         {"", "程序存活"},
+		"process.count":         {"", "程序數"},
+		"process.max":           {"", "程序 ID 上限"},
+		"process.running_count": {"", "執行中程序數"},
+
+		"network.tcp_connect": {"", "TCP 連線可達"},
+
+		"http.body_contains": {"", "本文含關鍵字"},
+		"http.json_value":    {"", "JSON 欄位值"},
+		"http.status_code":   {"", "HTTP 狀態碼"},
+
+		"nifi.pg_disabled_count": {pg, "PG 停用元件數"},
+		"nifi.pg_invalid_count":  {pg, "PG 無效元件數"},
+		"nifi.pg_queued_bytes":   {pg, "PG 佇列資料量"},
+		"nifi.pg_queued_count":   {pg, "PG 佇列 FlowFile 數"},
+		"nifi.pg_running_count":  {pg, "PG 執行中元件數"},
+		"nifi.pg_stopped_count":  {pg, "PG 停止元件數"},
+		"nifi.repo_free_bytes":   {repo, "Repository 可用空間"},
+		"nifi.repo_total_bytes":  {repo, "Repository 總容量"},
+		"nifi.repo_used_bytes":   {repo, "Repository 已用空間"},
+
+		"file.sha256": {"", "檔案 SHA-256"},
+	}
 }
 
 // os 模組：主機 CPU、記憶體、磁碟、負載、開機時間與網卡計數
@@ -124,12 +247,12 @@ func catalogOS() []CatalogEntry {
 		}
 	}
 	// netCounter 建一列 net_* counter，資料源與比對基準共用
-	netCounter := func(name, unit string) CatalogEntry {
+	netCounter := func(name, unit, def string) CatalogEntry {
 		l, d := both("`/proc/net/dev`", "sysctl `NET_RT_IFLIST2`（`if_data64`）")
 		return CatalogEntry{
 			Module: "os", Name: name,
 			Params:    []ParamSpec{{Name: "interface", Type: ParamString, Required: true, Limit: "介面名"}},
-			ValueType: "number", Kind: "counter", Unit: unit, Window: "since_counter_reset",
+			ValueType: "number", Kind: "counter", Unit: unit, Window: "since_counter_reset", Definition: def,
 			ResetSource: netReset, SideEffect: osSideEffect, Cost: osCostNet, Linux: l, Darwin: d,
 			Baseline: "呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點）",
 		}
@@ -148,24 +271,24 @@ func catalogOS() []CatalogEntry {
 	upL, upD := both("`/proc/uptime`", "現在時間 − sysctl `kern.boottime`")
 
 	return append([]CatalogEntry{
-		gauge("cpu_usage", "%", "since_previous_sample", "0～100；首次記 `no_baseline`", cpuL, cpuD,
+		gauge("cpu_usage", "%", "since_previous_sample", "取樣窗口內 CPU 忙碌時間的占比（不含 idle 與 iowait），0～100；首次記 `no_baseline`", cpuL, cpuD,
 			"Linux `vmstat <N> 2` 次列 100−id−wa；macOS `top -l 2 -s <N> -n 0` 次份 user＋sys；同窗口 ±5 百分點"),
-		gauge("mem_total_bytes", "bytes", "instant", "", memL, memD, "`free -b`、`sysctl -n hw.memsize`；相等"),
-		gauge("mem_available_bytes", "bytes", "instant", "", memAvail, memAvailMac, memAvailBase),
-		gauge("mem_used_percent", "%", "instant", "", memAvail, memAvailMac, memAvailBase),
-		gauge("disk_total_bytes", "bytes", "instant", "", diskL, diskD, diskBase, path),
-		gauge("disk_free_bytes", "bytes", "instant", "", diskL, diskD, diskBase, path),
-		gauge("disk_used_percent", "%", "instant", "", diskL, diskD, diskBase, path),
-		gauge("load_1m", "1", "moving_average:60", "核心指數移動平均", loadL, loadD, loadBase),
-		gauge("load_5m", "1", "moving_average:300", "核心指數移動平均", loadL, loadD, loadBase),
-		gauge("load_15m", "1", "moving_average:900", "核心指數移動平均", loadL, loadD, loadBase),
-		gauge("uptime_seconds", "s", "instant", "", upL, upD, "同源指令；±2 s"),
-		netCounter("net_rx_bytes", "bytes"),
-		netCounter("net_tx_bytes", "bytes"),
-		netCounter("net_rx_packets", "packets"),
-		netCounter("net_tx_packets", "packets"),
-		netCounter("net_rx_errors", "packets"),
-		netCounter("net_tx_errors", "packets"),
+		gauge("mem_total_bytes", "bytes", "instant", "主機實體記憶體總量", memL, memD, "`free -b`、`sysctl -n hw.memsize`；相等"),
+		gauge("mem_available_bytes", "bytes", "instant", "不必換出即可再配置給程式的記憶體量", memAvail, memAvailMac, memAvailBase),
+		gauge("mem_used_percent", "%", "instant", "（總量 − 可用）÷ 總量 × 100", memAvail, memAvailMac, memAvailBase),
+		gauge("disk_total_bytes", "bytes", "instant", "`path` 所在檔案系統的總容量", diskL, diskD, diskBase, path),
+		gauge("disk_free_bytes", "bytes", "instant", "一般帳號可用的剩餘空間，不含保留給 root 的區塊", diskL, diskD, diskBase, path),
+		gauge("disk_used_percent", "%", "instant", "已用 ÷（已用＋一般帳號可用）× 100，同 `df` 的 Use%", diskL, diskD, diskBase, path),
+		gauge("load_1m", "1", "moving_average:60", "等待 CPU 或不可中斷 I/O 的平均程序數，核心以 1 分鐘指數移動平均", loadL, loadD, loadBase),
+		gauge("load_5m", "1", "moving_average:300", "等待 CPU 或不可中斷 I/O 的平均程序數，核心以 5 分鐘指數移動平均", loadL, loadD, loadBase),
+		gauge("load_15m", "1", "moving_average:900", "等待 CPU 或不可中斷 I/O 的平均程序數，核心以 15 分鐘指數移動平均", loadL, loadD, loadBase),
+		gauge("uptime_seconds", "s", "instant", "主機開機至今的秒數", upL, upD, "同源指令；±2 s"),
+		netCounter("net_rx_bytes", "bytes", "介面收到的位元組數"),
+		netCounter("net_tx_bytes", "bytes", "介面送出的位元組數"),
+		netCounter("net_rx_packets", "packets", "介面收到的封包數"),
+		netCounter("net_tx_packets", "packets", "介面送出的封包數"),
+		netCounter("net_rx_errors", "packets", "接收時發生錯誤的封包數"),
+		netCounter("net_tx_errors", "packets", "傳送時發生錯誤的封包數"),
 	}, slices.Concat(catalogOSHost(), catalogOSInstance(path, netReset), catalogOSDiscovery())...)
 }
 
@@ -195,8 +318,8 @@ func catalogOSHost() []CatalogEntry {
 		return linuxRow("os", name, "number", "counter", unit, "since_counter_reset", def, reset, cost, src, reasonProc,
 			"呼叫前後各讀一次 "+src+"，值落在兩者之間（含端點）", params...)
 	}
-	gauge := func(name, unit, src, reason, baseline string) CatalogEntry {
-		return linuxRow("os", name, "number", "gauge", unit, "instant", "", "", cost, src, reason, baseline)
+	gauge := func(name, unit, def, src, reason, baseline string) CatalogEntry {
+		return linuxRow("os", name, "number", "gauge", unit, "instant", def, "", cost, src, reason, baseline)
 	}
 	text := func(name, def, src, reason, baseline string) CatalogEntry {
 		return linuxRow("os", name, "text", "", "", "", def, "", cost, src, reason, baseline)
@@ -208,17 +331,17 @@ func catalogOSHost() []CatalogEntry {
 			rebootReset+"；CPU 離線時首列累計值可能下降", "`/proc/stat` 首列同名欄", mode),
 		counter("interrupts", "1", "開機以來的中斷總數", rebootReset, "`/proc/stat` 的 `intr` 首欄"),
 		counter("context_switches", "1", "開機以來的 context switch 總數", rebootReset, "`/proc/stat` 的 `ctxt`"),
-		gauge("fd_open", "1", "`/proc/sys/fs/file-nr` 第 1 欄", reasonProc, "`/proc/sys/fs/file-nr` 第 1 欄；"+baseDynamic),
-		gauge("fd_max", "1", "`/proc/sys/fs/file-max`", reasonProc, "同源讀值；相等"),
-		gauge("swap_total_bytes", "bytes", "`/proc/meminfo` SwapTotal", reasonProc, "`free -b` Swap total；相等"),
-		gauge("swap_free_bytes", "bytes", "`/proc/meminfo` SwapFree", reasonProc, "`free -b` Swap free；"+baseDynamic),
-		gauge("cpu_count", "1", "`/sys/devices/system/cpu/online` 各區間 CPU 數和", reasonSys, "`getconf _NPROCESSORS_ONLN`；相等"),
+		gauge("fd_open", "1", "全系統已配置的檔案描述符數", "`/proc/sys/fs/file-nr` 第 1 欄", reasonProc, "`/proc/sys/fs/file-nr` 第 1 欄；"+baseDynamic),
+		gauge("fd_max", "1", "全系統可配置的檔案描述符上限", "`/proc/sys/fs/file-max`", reasonProc, "同源讀值；相等"),
+		gauge("swap_total_bytes", "bytes", "已啟用 swap 的總容量，未啟用為 0", "`/proc/meminfo` SwapTotal", reasonProc, "`free -b` Swap total；相等"),
+		gauge("swap_free_bytes", "bytes", "尚未使用的 swap 空間", "`/proc/meminfo` SwapFree", reasonProc, "`free -b` Swap free；"+baseDynamic),
+		gauge("cpu_count", "1", "目前上線的邏輯 CPU 數", "`/sys/devices/system/cpu/online` 各區間 CPU 數和", reasonSys, "`getconf _NPROCESSORS_ONLN`；相等"),
 		text("os_release", "發行版全名（PRETTY_NAME，已去引號與跳脫）",
 			"`/etc/os-release` 的 PRETTY_NAME；無此檔改讀 `/usr/lib/os-release`", "取自 `/etc/os-release`，macOS 無此檔",
 			"`. /etc/os-release && echo \"$PRETTY_NAME\"`；相等"),
-		text("uname", "sysname、nodename、release、version、machine 五欄以空白串接", uname+" 五欄", reasonLinux, "`uname -snrvm`；相等"),
-		text("arch", "硬體架構（machine）", uname+" machine", reasonLinux, "`uname -m`；相等"),
-		text("hostname", "主機名（nodename）", uname+" nodename", reasonLinux, "`uname -n`；相等"),
+		text("uname", "核心名稱、主機名、核心版本、建置資訊、硬體架構五欄（uname 的 sysname～machine）以空白串接", uname+" 五欄", reasonLinux, "`uname -snrvm`；相等"),
+		text("arch", "硬體架構名稱，如 `x86_64`、`aarch64`", uname+" machine", reasonLinux, "`uname -m`；相等"),
+		text("hostname", "核心回報的主機名（uname 的 nodename）", uname+" nodename", reasonLinux, "`uname -n`；相等"),
 	}
 }
 
@@ -239,8 +362,8 @@ func catalogProcess() []CatalogEntry {
 		Baseline: "`pgrep -x <name>` 的 exit code",
 	},
 		count("count", "程序數，含 zombie", "`/proc` 下數字目錄數", "`ls -d /proc/[0-9]*` 計數"),
-		count("running_count", "狀態為 R 的程序數", "`/proc/<pid>/stat` 狀態欄為 R 者", "`ps -eo stat=` 中 R 開頭者計數"),
-		linuxRow("process", "max", "number", "gauge", "1", "instant", "程序 ID 上限", "", "讀一個檔",
+		count("running_count", "狀態為 R（執行中或可執行）的程序數", "`/proc/<pid>/stat` 狀態欄為 R 者", "`ps -eo stat=` 中 R 開頭者計數"),
+		linuxRow("process", "max", "number", "gauge", "1", "instant", "程序 ID 的上限值，約等於可同時存在的程序數上限", "", "讀一個檔",
 			"`/proc/sys/kernel/pid_max`", reasonProc, "同源讀值；相等"),
 	}
 }
@@ -322,27 +445,27 @@ func catalogNiFi() []CatalogEntry {
 	}
 	pgCost := "每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大"
 	pgBase := "該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等"
-	pg := func(name, unit, field string) CatalogEntry {
-		return row(name, unit, []ParamSpec{pgID}, "PG 的 "+field,
+	pg := func(name, unit, def, field string) CatalogEntry {
+		return row(name, unit, []ParamSpec{pgID}, def,
 			"`GET /nifi-api/process-groups/{id}` 的 `"+field+"`", pgCost, pgBase)
 	}
 	repoCost := "每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大"
 	repoBase := "值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點）"
-	repo := func(name, field string) CatalogEntry {
-		return row(name, "bytes", repoParams, "`repository` 所指 repository 的 "+field,
+	repo := func(name, def, field string) CatalogEntry {
+		return row(name, "bytes", repoParams, def,
 			"`GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `"+field+"`",
 			repoCost, repoBase)
 	}
 	return []CatalogEntry{
-		pg("pg_running_count", "1", "runningCount"),
-		pg("pg_stopped_count", "1", "stoppedCount"),
-		pg("pg_invalid_count", "1", "invalidCount"),
-		pg("pg_disabled_count", "1", "disabledCount"),
-		pg("pg_queued_count", "1", "status.aggregateSnapshot.flowFilesQueued"),
-		pg("pg_queued_bytes", "bytes", "status.aggregateSnapshot.bytesQueued"),
-		repo("repo_used_bytes", "usedSpaceBytes"),
-		repo("repo_free_bytes", "freeSpaceBytes"),
-		repo("repo_total_bytes", "totalSpaceBytes"),
+		pg("pg_running_count", "1", "NiFi 回報該 PG 處於執行中的元件數", "runningCount"),
+		pg("pg_stopped_count", "1", "NiFi 回報該 PG 已停止的元件數", "stoppedCount"),
+		pg("pg_invalid_count", "1", "NiFi 回報該 PG 設定無效、無法啟動的元件數", "invalidCount"),
+		pg("pg_disabled_count", "1", "NiFi 回報該 PG 已停用的元件數", "disabledCount"),
+		pg("pg_queued_count", "1", "該 PG 各連線佇列中等待處理的 FlowFile 數", "status.aggregateSnapshot.flowFilesQueued"),
+		pg("pg_queued_bytes", "bytes", "該 PG 各連線佇列中 FlowFile 的總位元組數", "status.aggregateSnapshot.bytesQueued"),
+		repo("repo_used_bytes", "`repository` 所在儲存空間的已用量", "usedSpaceBytes"),
+		repo("repo_free_bytes", "`repository` 所在儲存空間的剩餘量", "freeSpaceBytes"),
+		repo("repo_total_bytes", "`repository` 所在儲存空間的總容量", "totalSpaceBytes"),
 	}
 }
 
@@ -393,16 +516,16 @@ func catalogOSInstance(path ParamSpec, netReset string) []CatalogEntry {
 		e.Linux = l
 		return e
 	}
-	dropped := func(name, col string) CatalogEntry {
+	dropped := func(name, def, col string) CatalogEntry {
 		src := "`/proc/net/dev` 冒號後第 " + col + " 欄"
-		return linuxRow("os", name, "number", "counter", "packets", "since_counter_reset", "", netReset, "讀一張介面表", src,
+		return linuxRow("os", name, "number", "counter", "packets", "since_counter_reset", def, netReset, "讀一張介面表", src,
 			reasonLinux, "呼叫前後各讀一次 "+src+"，值落在兩者之間（含端點）", iface)
 	}
 	sup := func(src string) PlatformSupport { return PlatformSupport{LevelSupported, src} }
 	return []CatalogEntry{
-		statfs("disk_used_bytes", "number", "gauge", "bytes", "", "（f_blocks − f_bfree）× f_frsize", "`df -B1 <path>` Used；差 ≤ 總量 1%"),
-		statfs("disk_inodes_total", "number", "gauge", "1", "inode 數不固定的檔案系統（如 btrfs）為 0", "f_files", "`df -i <path>` Inodes；相等"),
-		statfs("disk_inodes_free", "number", "gauge", "1", "", "f_ffree", "`df -i <path>` IFree；"+baseDynamic),
+		statfs("disk_used_bytes", "number", "gauge", "bytes", "已使用的空間（總區塊減全部空閒區塊）", "（f_blocks − f_bfree）× f_frsize", "`df -B1 <path>` Used；差 ≤ 總量 1%"),
+		statfs("disk_inodes_total", "number", "gauge", "1", "檔案系統的 inode 總數；inode 數不固定的檔案系統（如 btrfs）為 0", "f_files", "`df -i <path>` Inodes；相等"),
+		statfs("disk_inodes_free", "number", "gauge", "1", "尚未使用的 inode 數", "f_ffree", "`df -i <path>` IFree；"+baseDynamic),
 		statfs("disk_readonly", "bool", "", "", "真＝所在檔案系統以唯讀掛載", "f_flags 含 ST_RDONLY",
 			"`findmnt -T <path> -no OPTIONS` 首項為 `ro` 時為真；相等"),
 		blk("blk_reads", "1", "完成的讀取次數", "1", blkReset),
@@ -413,32 +536,32 @@ func catalogOSInstance(path ParamSpec, netReset string) []CatalogEntry {
 		blk("blk_write_time_ms", "ms", "寫入累計耗時", "8", timeReset),
 		blk("blk_io_time_ms", "ms", "裝置忙碌累計時間", "10", timeReset),
 		blk("blk_weighted_io_time_ms", "ms", "各 I/O 等待時間加權累計", "11", timeReset),
-		dropped("net_rx_dropped", "4"),
-		dropped("net_tx_dropped", "12"),
+		dropped("net_rx_dropped", "接收時被核心丟棄的封包數", "4"),
+		dropped("net_tx_dropped", "傳送時被丟棄的封包數", "12"),
 		netAttr("net_operstate", "text", "", "", "核心回報的介面狀態，如 `up`、`down`、`unknown`",
 			sup(sysNet+"operstate`")),
-		netAttr("net_speed_mbps", "number", "gauge", "Mbit/s", "",
+		netAttr("net_speed_mbps", "number", "gauge", "Mbit/s", "驅動回報的連線速率",
 			PlatformSupport{LevelConditional, sysNet + "speed` 可讀且非負時取該值，否則 `unsupported`（摘要「速率未知」）"}),
-		netAttr("net_type", "number", "gauge", "1", "ARPHRD 代碼，如 1 為 Ethernet", sup(sysNet+"type`")),
+		netAttr("net_type", "number", "gauge", "1", "介面的硬體類型，為 ARPHRD 代碼，如 1 為 Ethernet", sup(sysNet+"type`")),
 	}
 }
 
 // catalogOSDiscovery：列出實例（D02-IF05），只支援 Linux；排除規則（D02-FL03）寫在 README os 表後
 func catalogOSDiscovery() []CatalogEntry {
-	row := func(name, elem string, l PlatformSupport, reason, cost string) CatalogEntry {
-		e := linuxRow("os", name, "json", "", "", "", "依第一欄排序的 JSON 陣列，元素 "+elem+"，無實例為 `[]`；已套預設排除", "", cost,
+	row := func(name, what, elem string, l PlatformSupport, reason, cost string) CatalogEntry {
+		e := linuxRow("os", name, "json", "", "", "", what+"；依第一欄排序的 JSON 陣列，元素 "+elem+"，無實例為 `[]`；已套預設排除", "", cost,
 			"", reason, "同源依預設排除規則篩選後集合相等")
 		e.Linux = l
 		return e
 	}
 	sup := func(src string) PlatformSupport { return PlatformSupport{LevelSupported, src} }
 	return []CatalogEntry{
-		row("discover_mounts", "`{\"path\",\"fstype\"}`",
+		row("discover_mounts", "可量測的掛載點清單", "`{\"path\",\"fstype\"}`",
 			PlatformSupport{LevelConditional, "`/proc/self/mountinfo`，以 statx 的 mount ID 濾掉被遮蔽者；核心不支援 `STATX_MNT_ID`（5.8 以前）時 `unsupported`"},
 			reasonProc, "讀一個檔，每個候選掛載點一次 statx"),
-		row("discover_interfaces", "`{\"interface\"}`", sup("`/proc/net/dev`，留 `/sys/class/net/<名稱>/device` 存在者"),
+		row("discover_interfaces", "可量測的網卡清單", "`{\"interface\"}`", sup("`/proc/net/dev`，留 `/sys/class/net/<名稱>/device` 存在者"),
 			reasonProc, "讀一個檔，每個介面一次 lstat"),
-		row("discover_block_devices", "`{\"device\"}`", sup("`/sys/block`（整顆裝置，不含分割區）"),
+		row("discover_block_devices", "可量測的區塊裝置清單", "`{\"device\"}`", sup("`/sys/block`（整顆裝置，不含分割區）"),
 			reasonSys, "讀一個目錄"),
 	}
 }

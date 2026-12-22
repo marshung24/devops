@@ -236,68 +236,150 @@ monitor-agent version
 
 內建模組在收集器程序內取值，項目以 `module`、`capability`、`params` 引用（項目欄位見〈設定〉）。
 
-下列各表由程式內的能力目錄（`internal/plugin/catalog.go`）整理，`go test ./internal/plugin -run TestReadmeCatalog` 逐列對帳；改能力時先改目錄，再同步本表。
+下列各表由程式內的能力目錄（`internal/plugin/catalog.go`）整理，`go test ./internal/plugin -run TestReadmeCatalog` 逐行對帳模組標題、分類標題與能力列；改能力時先改目錄，再同步本表。
 
 **讀表方式**
-- 能力名為 `<module>.<capability>`，發布後不改名。
-- 值語意依序列出 `value_type`、`kind`、`unit`、`window` 中適用者：列出固定值者項目可省略，填了必須一致；列為 `item` 者項目必須自填；未列者不適用，項目不得填。窗口以本欄為準，不以排程週期代替。
+- 能力名為 `<module>.<capability>`，發布後不改名；能力欄第二行是標題，值語意欄第一行是簡述。
+- 排序：模組依模組名，`os`、`nifi` 再依量測對象分類（順序固定），分類內一律依能力名排序，例如 `load_15m` 排在 `load_1m` 之前。`discover_*` 放在所列對象的分類。
+- 值語意第二行依序列出 `value_type`、`kind`、`unit`、`window` 中適用者：列出固定值者項目可省略，填了必須一致；列為 `item` 者項目必須自填；未列者不適用，項目不得填。窗口以本欄為準，不以排程週期代替。
 - 參數標 `secret` 者只接受 secret 引用 `{ secret_file = "<路徑>" }`；其餘參數值可填字面值或 secret 引用。
 - Linux 欄同時適用 x86_64 與 ARM64。條件不成立時記為 `unsupported`，不帶值。
 - macOS 欄 ✘ 只有一種意思：本能力只支援 Linux，欄內寫原因。設定照常通過驗證，在 macOS 執行一律記 `unsupported`、摘要 `unsupported: 本能力只支援 Linux`，不帶值；跨平台共用設定時，這類項目在 macOS 上不會有值。
 
-### `os` 模組
+### `file` 模組
 
 | 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
 |------|------|--------|----------|--------|------|-------|-------------|----------|
-| `os.cpu_usage` | — | `number`、`gauge`、`%`、`since_previous_sample`；0～100；首次記 `no_baseline` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 首列 | ✔ `host_statistics(HOST_CPU_LOAD_INFO)` | Linux `vmstat <N> 2` 次列 100−id−wa；macOS `top -l 2 -s <N> -n 0` 次份 user＋sys；同窗口 ±5 百分點 |
-| `os.mem_total_bytes` | — | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` MemTotal | ✔ sysctl `hw.memsize` | `free -b`、`sysctl -n hw.memsize`；相等 |
-| `os.mem_available_bytes` | — | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/proc/meminfo` 有 MemAvailable 時取該欄，否則 `unsupported` | ✔ `host_statistics64(HOST_VM_INFO64)` free＋inactive 頁 × `hw.pagesize` | Linux `free -b` available；macOS `vm_stat` 的 free＋speculative＋inactive 頁 × page size；總量 ±2%、百分比 ±2 百分點 |
-| `os.mem_used_percent` | — | `number`、`gauge`、`%`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/proc/meminfo` 有 MemAvailable 時取該欄，否則 `unsupported` | ✔ `host_statistics64(HOST_VM_INFO64)` free＋inactive 頁 × `hw.pagesize` | Linux `free -b` available；macOS `vm_stat` 的 free＋speculative＋inactive 頁 × page size；總量 ±2%、百分比 ±2 百分點 |
-| `os.disk_total_bytes` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
-| `os.disk_free_bytes` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
-| `os.disk_used_percent` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`%`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
-| `os.load_1m` | — | `number`、`gauge`、`1`、`moving_average:60`；核心指數移動平均 | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
-| `os.load_5m` | — | `number`、`gauge`、`1`、`moving_average:300`；核心指數移動平均 | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
-| `os.load_15m` | — | `number`、`gauge`、`1`、`moving_average:900`；核心指數移動平均 | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
-| `os.uptime_seconds` | — | `number`、`gauge`、`s`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/uptime` | ✔ 現在時間 − sysctl `kern.boottime` | 同源指令；±2 s |
-| `os.net_rx_bytes` | `interface`（string；必填；介面名） | `number`、`counter`、`bytes`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
-| `os.net_tx_bytes` | `interface`（string；必填；介面名） | `number`、`counter`、`bytes`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
-| `os.net_rx_packets` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
-| `os.net_tx_packets` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
-| `os.net_rx_errors` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
-| `os.net_tx_errors` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
-| `os.cpu_ticks` | `mode`（string；必填；user、nice、system、idle、iowait、irq、softirq、steal、guest、guest_nice、total） | `number`、`counter`、`ticks`、`since_counter_reset`；`mode` 模式累計的 CPU 時間，單位 USER_HZ（通常 1/100 秒）；total 為 user～steal 八項和（guest 已含在 user、nice） | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設；CPU 離線時首列累計值可能下降 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 首列同名欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 首列同名欄，值落在兩者之間（含端點） |
-| `os.interrupts` | — | `number`、`counter`、`1`、`since_counter_reset`；開機以來的中斷總數 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 的 `intr` 首欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 的 `intr` 首欄，值落在兩者之間（含端點） |
-| `os.context_switches` | — | `number`、`counter`、`1`、`since_counter_reset`；開機以來的 context switch 總數 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 的 `ctxt` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 的 `ctxt`，值落在兩者之間（含端點） |
-| `os.fd_open` | — | `number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/sys/fs/file-nr` 第 1 欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `/proc/sys/fs/file-nr` 第 1 欄；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
-| `os.fd_max` | — | `number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/sys/fs/file-max` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源讀值；相等 |
-| `os.swap_total_bytes` | — | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` SwapTotal | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `free -b` Swap total；相等 |
-| `os.swap_free_bytes` | — | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` SwapFree | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `free -b` Swap free；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
-| `os.cpu_count` | — | `number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/devices/system/cpu/online` 各區間 CPU 數和 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | `getconf _NPROCESSORS_ONLN`；相等 |
-| `os.os_release` | — | `text`；發行版全名（PRETTY_NAME，已去引號與跳脫） | — | 無 | 讀一個檔或一次 syscall | ✔ `/etc/os-release` 的 PRETTY_NAME；無此檔改讀 `/usr/lib/os-release` | ✘ 本能力只支援 Linux：取自 `/etc/os-release`，macOS 無此檔 | `. /etc/os-release && echo "$PRETTY_NAME"`；相等 |
-| `os.uname` | — | `text`；sysname、nodename、release、version、machine 五欄以空白串接 | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` 五欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -snrvm`；相等 |
-| `os.arch` | — | `text`；硬體架構（machine） | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` machine | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -m`；相等 |
-| `os.hostname` | — | `text`；主機名（nodename） | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` nodename | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -n`；相等 |
-| `os.disk_used_bytes` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` （f_blocks − f_bfree）× f_frsize | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -B1 <path>` Used；差 ≤ 總量 1% |
-| `os.disk_inodes_total` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`1`、`instant`；inode 數不固定的檔案系統（如 btrfs）為 0 | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_files | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -i <path>` Inodes；相等 |
-| `os.disk_inodes_free` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_ffree | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -i <path>` IFree；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
-| `os.disk_readonly` | `path`（string；必填；絕對路徑，取其所在檔案系統） | `bool`；真＝所在檔案系統以唯讀掛載 | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_flags 含 ST_RDONLY | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `findmnt -T <path> -no OPTIONS` 首項為 `ro` 時為真；相等 |
-| `os.blk_reads` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`1`、`since_counter_reset`；完成的讀取次數 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 1 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 1 欄，值落在兩者之間（含端點） |
-| `os.blk_writes` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`1`、`since_counter_reset`；完成的寫入次數 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 5 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 5 欄，值落在兩者之間（含端點） |
-| `os.blk_read_bytes` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`bytes`、`since_counter_reset`；讀取 sector 數 × 512 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 3 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 3 欄，值落在兩者之間（含端點） |
-| `os.blk_write_bytes` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`bytes`、`since_counter_reset`；寫入 sector 數 × 512 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 7 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 7 欄，值落在兩者之間（含端點） |
-| `os.blk_read_time_ms` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`ms`、`since_counter_reset`；讀取累計耗時 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 4 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 4 欄，值落在兩者之間（含端點） |
-| `os.blk_write_time_ms` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`ms`、`since_counter_reset`；寫入累計耗時 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 8 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 8 欄，值落在兩者之間（含端點） |
-| `os.blk_io_time_ms` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`ms`、`since_counter_reset`；裝置忙碌累計時間 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 10 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 10 欄，值落在兩者之間（含端點） |
-| `os.blk_weighted_io_time_ms` | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | `number`、`counter`、`ms`、`since_counter_reset`；各 I/O 等待時間加權累計 | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 11 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 11 欄，值落在兩者之間（含端點） |
-| `os.net_rx_dropped` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` 冒號後第 4 欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | 呼叫前後各讀一次 `/proc/net/dev` 冒號後第 4 欄，值落在兩者之間（含端點） |
-| `os.net_tx_dropped` | `interface`（string；必填；介面名） | `number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` 冒號後第 12 欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | 呼叫前後各讀一次 `/proc/net/dev` 冒號後第 12 欄，值落在兩者之間（含端點） |
-| `os.net_operstate` | `interface`（string；必填；介面名） | `text`；核心回報的介面狀態，如 `up`、`down`、`unknown` | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/class/net/<interface>/operstate` | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
-| `os.net_speed_mbps` | `interface`（string；必填；介面名） | `number`、`gauge`、`Mbit/s`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/sys/class/net/<interface>/speed` 可讀且非負時取該值，否則 `unsupported`（摘要「速率未知」） | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
-| `os.net_type` | `interface`（string；必填；介面名） | `number`、`gauge`、`1`、`instant`；ARPHRD 代碼，如 1 為 Ethernet | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/class/net/<interface>/type` | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
-| `os.discover_mounts` | — | `json`；依第一欄排序的 JSON 陣列，元素 `{"path","fstype"}`，無實例為 `[]`；已套預設排除 | — | 無 | 讀一個檔，每個候選掛載點一次 statx | 條件：`/proc/self/mountinfo`，以 statx 的 mount ID 濾掉被遮蔽者；核心不支援 `STATX_MNT_ID`（5.8 以前）時 `unsupported` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
-| `os.discover_interfaces` | — | `json`；依第一欄排序的 JSON 陣列，元素 `{"interface"}`，無實例為 `[]`；已套預設排除 | — | 無 | 讀一個檔，每個介面一次 lstat | ✔ `/proc/net/dev`，留 `/sys/class/net/<名稱>/device` 存在者 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
-| `os.discover_block_devices` | — | `json`；依第一欄排序的 JSON 陣列，元素 `{"device"}`，無實例為 `[]`；已套預設排除 | — | 無 | 讀一個目錄 | ✔ `/sys/block`（整顆裝置，不含分割區） | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
+| `file.sha256`<br>檔案 SHA-256 | `path`（string；必填；絕對路徑，跟隨 symlink；只收一般檔） | 檔案內容的 SHA-256，64 字元小寫 hex<br>`text` | — | 無 | 每次讀完整個檔案；大檔要調高 `timeout_seconds` 或拉長週期 | ✔ 讀取檔案內容 | ✔ 讀取檔案內容 | `sha256sum <path>` 第一欄；相等 |
+
+- 讀取以收集器帳號進行，讀不到的檔要先給該帳號讀取權限。不存在記 `file_not_found`；無權限、目錄、FIFO 或裝置檔等非一般檔與讀取錯誤記 `file_unreadable`，都不記值。
+- 讀取時間隨檔案大小成長，超過項目逾時記 `timeout`；監看大檔前先以 `time sha256sum <path>` 估時間，再設 `timeout_seconds`。
+
+### `http` 模組
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `http.body_contains`<br>本文含關鍵字 | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`keyword`（string；必填；非空） | 真＝回應本文（任何狀態碼）含 `keyword` 位元組序列，區分大小寫<br>`bool` | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s <url> \| grep -F -q <keyword>` |
+| `http.json_value`<br>JSON 欄位值 | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`json_pointer`（string；必填；RFC 6901） | `json_pointer` 指到的值；`value_type` 由項目宣告，宣告為 number 時 `kind`、`unit`、`window` 也由項目宣告，其他型別三者不適用<br>`item`、`item`、`item`、`item` | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s <url> \| jq` 取同一路徑 |
+| `http.status_code`<br>HTTP 狀態碼 | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`） | 第一個回應的狀態碼<br>`number`、`gauge`、`1`、`instant` | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s -o /dev/null -w '%{http_code}' <url>`（不加 `-L`） |
+
+- 本文只讀前 1 MiB：`body_contains` 在其中找到即為真，找不到且本文更長時記 `body_too_large`；`json_value` 本文超過即記 `body_too_large`。關鍵字以位元組比對，gzip 依 Go 預設解壓，非 UTF-8 頁面的比對結果由設定者負責。
+
+### `network` 模組
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `network.tcp_connect`<br>TCP 連線可達 | `host`（string；必填）<br>`port`（int；必填；1～65535）<br>`connect_timeout_ms`（int；選填；預設 `3000`；應小於項目逾時，否則連不上會記成逾時而不是假） | 真＝三向交握完成；假＝被拒、被重設、不可達或超過 `connect_timeout_ms`；只代表從收集器主機連得上，不代表外部入口可用<br>`bool` | — | 目標端留連線紀錄，可能觸發連線封鎖規則 | 一次交握 | ✔ 對 `host:port` 發起 TCP 連線 | ✔ 對 `host:port` 發起 TCP 連線 | `nc -z -w <秒> host port` |
+
+### `nifi` 模組
+
+#### Process Group 狀態與佇列
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `nifi.pg_disabled_count`<br>PG 停用元件數 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | NiFi 回報該 PG 已停用的元件數；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`1`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `disabledCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `disabledCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_invalid_count`<br>PG 無效元件數 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | NiFi 回報該 PG 設定無效、無法啟動的元件數；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`1`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `invalidCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `invalidCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_queued_bytes`<br>PG 佇列資料量 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | 該 PG 各連線佇列中 FlowFile 的總位元組數；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`bytes`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.bytesQueued` | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.bytesQueued` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_queued_count`<br>PG 佇列 FlowFile 數 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | 該 PG 各連線佇列中等待處理的 FlowFile 數；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`1`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.flowFilesQueued` | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.flowFilesQueued` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_running_count`<br>PG 執行中元件數 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | NiFi 回報該 PG 處於執行中的元件數；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`1`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `runningCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `runningCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+| `nifi.pg_stopped_count`<br>PG 停止元件數 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | NiFi 回報該 PG 已停止的元件數；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`1`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `stoppedCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `stoppedCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
+
+#### Repository 容量
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `nifi.repo_free_bytes`<br>Repository 可用空間 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `repository` 所在儲存空間的剩餘量；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`bytes`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `freeSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `freeSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
+| `nifi.repo_total_bytes`<br>Repository 總容量 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `repository` 所在儲存空間的總容量；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`bytes`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `totalSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `totalSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
+| `nifi.repo_used_bytes`<br>Repository 已用空間 | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `repository` 所在儲存空間的已用量；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`bytes`、`instant` | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `usedSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `usedSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
+
+- `base_url` 填到 NiFi 根（如 `https://lan.example.com:8443`），不含 `/nifi-api`，模組自行附加。有 `username` 時 token 依 `base_url`＋`username` 共用並常駐，遇 401 只重登一次，仍失敗記 `nifi_http_status: 401`；登入非 2xx 記 `nifi_auth_failed`。
+- `flowfile` repository 只有一份，忽略 `identifier`；`content`、`provenance` 依 `identifier` 選取，未給時須恰一份，多份記 `repository_ambiguous`，無相符記 `repository_not_found`。
+
+### `os` 模組
+
+#### 主機資訊與運行時間
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `os.arch`<br>硬體架構 | — | 硬體架構名稱，如 `x86_64`、`aarch64`<br>`text` | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` machine | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -m`；相等 |
+| `os.hostname`<br>主機名 | — | 核心回報的主機名（uname 的 nodename）<br>`text` | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` nodename | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -n`；相等 |
+| `os.os_release`<br>作業系統發行版 | — | 發行版全名（PRETTY_NAME，已去引號與跳脫）<br>`text` | — | 無 | 讀一個檔或一次 syscall | ✔ `/etc/os-release` 的 PRETTY_NAME；無此檔改讀 `/usr/lib/os-release` | ✘ 本能力只支援 Linux：取自 `/etc/os-release`，macOS 無此檔 | `. /etc/os-release && echo "$PRETTY_NAME"`；相等 |
+| `os.uname`<br>核心與系統識別 | — | 核心名稱、主機名、核心版本、建置資訊、硬體架構五欄（uname 的 sysname～machine）以空白串接<br>`text` | — | 無 | 讀一個檔或一次 syscall | ✔ `uname(2)` 五欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `uname -snrvm`；相等 |
+| `os.uptime_seconds`<br>開機以來時間 | — | 主機開機至今的秒數<br>`number`、`gauge`、`s`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/uptime` | ✔ 現在時間 − sysctl `kern.boottime` | 同源指令；±2 s |
+
+#### CPU、負載與排程
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `os.context_switches`<br>Context switch 累計 | — | 開機以來的 context switch 總數<br>`number`、`counter`、`1`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 的 `ctxt` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 的 `ctxt`，值落在兩者之間（含端點） |
+| `os.cpu_count`<br>線上 CPU 數 | — | 目前上線的邏輯 CPU 數<br>`number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/devices/system/cpu/online` 各區間 CPU 數和 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | `getconf _NPROCESSORS_ONLN`；相等 |
+| `os.cpu_ticks`<br>各模式 CPU 時間累計 | `mode`（string；必填；user、nice、system、idle、iowait、irq、softirq、steal、guest、guest_nice、total） | `mode` 模式累計的 CPU 時間，單位 USER_HZ（通常 1/100 秒）；total 為 user～steal 八項和（guest 已含在 user、nice）<br>`number`、`counter`、`ticks`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設；CPU 離線時首列累計值可能下降 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 首列同名欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 首列同名欄，值落在兩者之間（含端點） |
+| `os.cpu_usage`<br>CPU 使用率 | — | 取樣窗口內 CPU 忙碌時間的占比（不含 idle 與 iowait），0～100；首次記 `no_baseline`<br>`number`、`gauge`、`%`、`since_previous_sample` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 首列 | ✔ `host_statistics(HOST_CPU_LOAD_INFO)` | Linux `vmstat <N> 2` 次列 100−id−wa；macOS `top -l 2 -s <N> -n 0` 次份 user＋sys；同窗口 ±5 百分點 |
+| `os.interrupts`<br>中斷累計 | — | 開機以來的中斷總數<br>`number`、`counter`、`1`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/proc/stat` 的 `intr` 首欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 呼叫前後各讀一次 `/proc/stat` 的 `intr` 首欄，值落在兩者之間（含端點） |
+| `os.load_15m`<br>15 分鐘負載 | — | 等待 CPU 或不可中斷 I/O 的平均程序數，核心以 15 分鐘指數移動平均<br>`number`、`gauge`、`1`、`moving_average:900` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
+| `os.load_1m`<br>1 分鐘負載 | — | 等待 CPU 或不可中斷 I/O 的平均程序數，核心以 1 分鐘指數移動平均<br>`number`、`gauge`、`1`、`moving_average:60` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
+| `os.load_5m`<br>5 分鐘負載 | — | 等待 CPU 或不可中斷 I/O 的平均程序數，核心以 5 分鐘指數移動平均<br>`number`、`gauge`、`1`、`moving_average:300` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/loadavg` | ✔ sysctl `vm.loadavg` | `cat /proc/loadavg`、`sysctl -n vm.loadavg`；差 ≤ max(0.1, 10%) |
+
+#### 記憶體與 Swap
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `os.mem_available_bytes`<br>可用記憶體 | — | 不必換出即可再配置給程式的記憶體量<br>`number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/proc/meminfo` 有 MemAvailable 時取該欄，否則 `unsupported` | ✔ `host_statistics64(HOST_VM_INFO64)` free＋inactive 頁 × `hw.pagesize` | Linux `free -b` available；macOS `vm_stat` 的 free＋speculative＋inactive 頁 × page size；總量 ±2%、百分比 ±2 百分點 |
+| `os.mem_total_bytes`<br>實體記憶體總量 | — | 主機實體記憶體總量<br>`number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` MemTotal | ✔ sysctl `hw.memsize` | `free -b`、`sysctl -n hw.memsize`；相等 |
+| `os.mem_used_percent`<br>記憶體使用率 | — | （總量 − 可用）÷ 總量 × 100<br>`number`、`gauge`、`%`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/proc/meminfo` 有 MemAvailable 時取該欄，否則 `unsupported` | ✔ `host_statistics64(HOST_VM_INFO64)` free＋inactive 頁 × `hw.pagesize` | Linux `free -b` available；macOS `vm_stat` 的 free＋speculative＋inactive 頁 × page size；總量 ±2%、百分比 ±2 百分點 |
+| `os.swap_free_bytes`<br>Swap 剩餘 | — | 尚未使用的 swap 空間<br>`number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` SwapFree | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `free -b` Swap free；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+| `os.swap_total_bytes`<br>Swap 總量 | — | 已啟用 swap 的總容量，未啟用為 0<br>`number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/meminfo` SwapTotal | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `free -b` Swap total；相等 |
+
+#### 檔案描述符
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `os.fd_max`<br>檔案描述符上限 | — | 全系統可配置的檔案描述符上限<br>`number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/sys/fs/file-max` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源讀值；相等 |
+| `os.fd_open`<br>已配置檔案描述符 | — | 全系統已配置的檔案描述符數<br>`number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/proc/sys/fs/file-nr` 第 1 欄 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `/proc/sys/fs/file-nr` 第 1 欄；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+
+#### 檔案系統容量與狀態
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `os.discover_mounts`<br>列出掛載點 | — | 可量測的掛載點清單；依第一欄排序的 JSON 陣列，元素 `{"path","fstype"}`，無實例為 `[]`；已套預設排除<br>`json` | — | 無 | 讀一個檔，每個候選掛載點一次 statx | 條件：`/proc/self/mountinfo`，以 statx 的 mount ID 濾掉被遮蔽者；核心不支援 `STATX_MNT_ID`（5.8 以前）時 `unsupported` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
+| `os.disk_free_bytes`<br>檔案系統可用空間 | `path`（string；必填；絕對路徑，取其所在檔案系統） | 一般帳號可用的剩餘空間，不含保留給 root 的區塊<br>`number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
+| `os.disk_inodes_free`<br>可用 inode | `path`（string；必填；絕對路徑，取其所在檔案系統） | 尚未使用的 inode 數<br>`number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_ffree | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -i <path>` IFree；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+| `os.disk_inodes_total`<br>inode 總數 | `path`（string；必填；絕對路徑，取其所在檔案系統） | 檔案系統的 inode 總數；inode 數不固定的檔案系統（如 btrfs）為 0<br>`number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_files | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -i <path>` Inodes；相等 |
+| `os.disk_readonly`<br>唯讀掛載 | `path`（string；必填；絕對路徑，取其所在檔案系統） | 真＝所在檔案系統以唯讀掛載<br>`bool` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` f_flags 含 ST_RDONLY | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `findmnt -T <path> -no OPTIONS` 首項為 `ro` 時為真；相等 |
+| `os.disk_total_bytes`<br>檔案系統總容量 | `path`（string；必填；絕對路徑，取其所在檔案系統） | `path` 所在檔案系統的總容量<br>`number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
+| `os.disk_used_bytes`<br>檔案系統已用空間 | `path`（string；必填；絕對路徑，取其所在檔案系統） | 已使用的空間（總區塊減全部空閒區塊）<br>`number`、`gauge`、`bytes`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` （f_blocks − f_bfree）× f_frsize | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | `df -B1 <path>` Used；差 ≤ 總量 1% |
+| `os.disk_used_percent`<br>檔案系統使用率 | `path`（string；必填；絕對路徑，取其所在檔案系統） | 已用 ÷（已用＋一般帳號可用）× 100，同 `df` 的 Use%<br>`number`、`gauge`、`%`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `statfs(2)` | ✔ `statfs(2)` | `df -k <path>`；總量差 ≤ 1 KiB、free ±1% 總量、Use% ±1 百分點 |
+
+#### 區塊裝置 I/O
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `os.blk_io_time_ms`<br>裝置忙碌時間累計 | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | 裝置忙碌累計時間<br>`number`、`counter`、`ms`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 10 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 10 欄，值落在兩者之間（含端點） |
+| `os.blk_read_bytes`<br>讀取位元組累計 | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | 讀取 sector 數 × 512<br>`number`、`counter`、`bytes`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 3 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 3 欄，值落在兩者之間（含端點） |
+| `os.blk_read_time_ms`<br>讀取耗時累計 | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | 讀取累計耗時<br>`number`、`counter`、`ms`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 4 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 4 欄，值落在兩者之間（含端點） |
+| `os.blk_reads`<br>讀取次數累計 | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | 完成的讀取次數<br>`number`、`counter`、`1`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 1 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 1 欄，值落在兩者之間（含端點） |
+| `os.blk_weighted_io_time_ms`<br>加權 I/O 時間累計 | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | 各 I/O 等待時間加權累計<br>`number`、`counter`、`ms`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 11 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 11 欄，值落在兩者之間（含端點） |
+| `os.blk_write_bytes`<br>寫入位元組累計 | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | 寫入 sector 數 × 512<br>`number`、`counter`、`bytes`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 7 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 7 欄，值落在兩者之間（含端點） |
+| `os.blk_write_time_ms`<br>寫入耗時累計 | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | 寫入累計耗時<br>`number`、`counter`、`ms`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設；部分核心以 32 位元輸出，滿 2^32 ms 繞回 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 8 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 8 欄，值落在兩者之間（含端點） |
+| `os.blk_writes`<br>寫入次數累計 | `device`（string；必填；`/sys/block` 下的名稱，不得含 `/`） | 完成的寫入次數<br>`number`、`counter`、`1`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；裝置移除後重建；中央見數值下降時視為重設 | 無 | 讀一個檔或一次 syscall | ✔ `/sys/block/<device>/stat` 第 5 欄 | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 呼叫前後各讀一次 `/sys/block/<device>/stat` 第 5 欄，值落在兩者之間（含端點） |
+| `os.discover_block_devices`<br>列出區塊裝置 | — | 可量測的區塊裝置清單；依第一欄排序的 JSON 陣列，元素 `{"device"}`，無實例為 `[]`；已套預設排除<br>`json` | — | 無 | 讀一個目錄 | ✔ `/sys/block`（整顆裝置，不含分割區） | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
+
+#### 網路介面
+
+| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
+|------|------|--------|----------|--------|------|-------|-------------|----------|
+| `os.discover_interfaces`<br>列出網卡 | — | 可量測的網卡清單；依第一欄排序的 JSON 陣列，元素 `{"interface"}`，無實例為 `[]`；已套預設排除<br>`json` | — | 無 | 讀一個檔，每個介面一次 lstat | ✔ `/proc/net/dev`，留 `/sys/class/net/<名稱>/device` 存在者 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源依預設排除規則篩選後集合相等 |
+| `os.net_operstate`<br>網卡狀態 | `interface`（string；必填；介面名） | 核心回報的介面狀態，如 `up`、`down`、`unknown`<br>`text` | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/class/net/<interface>/operstate` | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
+| `os.net_rx_bytes`<br>接收位元組累計 | `interface`（string；必填；介面名） | 介面收到的位元組數<br>`number`、`counter`、`bytes`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_rx_dropped`<br>接收丟包累計 | `interface`（string；必填；介面名） | 接收時被核心丟棄的封包數<br>`number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` 冒號後第 4 欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | 呼叫前後各讀一次 `/proc/net/dev` 冒號後第 4 欄，值落在兩者之間（含端點） |
+| `os.net_rx_errors`<br>接收錯誤累計 | `interface`（string；必填；介面名） | 接收時發生錯誤的封包數<br>`number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_rx_packets`<br>接收封包累計 | `interface`（string；必填；介面名） | 介面收到的封包數<br>`number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_speed_mbps`<br>網卡速率 | `interface`（string；必填；介面名） | 驅動回報的連線速率<br>`number`、`gauge`、`Mbit/s`、`instant` | — | 無 | 讀一個檔或一次 syscall | 條件：`/sys/class/net/<interface>/speed` 可讀且非負時取該值，否則 `unsupported`（摘要「速率未知」） | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
+| `os.net_tx_bytes`<br>傳送位元組累計 | `interface`（string；必填；介面名） | 介面送出的位元組數<br>`number`、`counter`、`bytes`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_tx_dropped`<br>傳送丟包累計 | `interface`（string；必填；介面名） | 傳送時被丟棄的封包數<br>`number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` 冒號後第 12 欄 | ✘ 本能力只支援 Linux：本期只實作 Linux 版 | 呼叫前後各讀一次 `/proc/net/dev` 冒號後第 12 欄，值落在兩者之間（含端點） |
+| `os.net_tx_errors`<br>傳送錯誤累計 | `interface`（string；必填；介面名） | 傳送時發生錯誤的封包數<br>`number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_tx_packets`<br>傳送封包累計 | `interface`（string；必填；介面名） | 介面送出的封包數<br>`number`、`counter`、`packets`、`since_counter_reset` | 主機重開機（可由同主機 `os.uptime_seconds` 下降辨識）；介面移除後重建，例如驅動重載或虛擬介面重建（收集器無法標記，中央見數值下降時視為重設，辨識不到的區間標未知）；64 位元計數溢位實務上不發生 | 無 | 讀一張介面表 | ✔ `/proc/net/dev` | ✔ sysctl `NET_RT_IFLIST2`（`if_data64`） | 呼叫前後各以 `/proc/net/dev`、`netstat -ibn` 讀一次，值落在兩者之間（含端點） |
+| `os.net_type`<br>網卡類型 | `interface`（string；必填；介面名） | 介面的硬體類型，為 ARPHRD 代碼，如 1 為 Ethernet<br>`number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔或一次 syscall | ✔ `/sys/class/net/<interface>/type` | ✘ 本能力只支援 Linux：取自 `/sys`，macOS 無此來源 | 同源讀值；相等 |
 
 - 容差：`mem_total_bytes` 相等與 `net_*` 前後界由資料源決定；其餘容差是依指令輸出精度與讀取時間差推演的預設值，未經實測，實測超出時回修目錄。
 - 動態值（cpu、load、free、uptime）只在指令讀取時刻與該筆 `observed_at` 落在同一取樣窗口時比對；對不齊的樣本重取，不判失敗。
@@ -314,54 +396,12 @@ monitor-agent version
 
 | 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
 |------|------|--------|----------|--------|------|-------|-------------|----------|
-| `process.alive` | `name`（string；必填；1～15 bytes，完全相符） | `bool`；真＝至少一個非 zombie 程序的程序名等於 `name` | — | 無 | 掃描全部程序 | ✔ `/proc/<pid>/comm`、`stat` 狀態欄 | ✔ sysctl `kern.proc.all`（`p_comm`、`p_stat`） | `pgrep -x <name>` 的 exit code |
-| `process.count` | — | `number`、`gauge`、`1`、`instant`；程序數，含 zombie | — | 無 | 掃描全部程序 | ✔ `/proc` 下數字目錄數 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `ls -d /proc/[0-9]*` 計數；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
-| `process.running_count` | — | `number`、`gauge`、`1`、`instant`；狀態為 R 的程序數 | — | 無 | 掃描全部程序 | ✔ `/proc/<pid>/stat` 狀態欄為 R 者 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `ps -eo stat=` 中 R 開頭者計數；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
-| `process.max` | — | `number`、`gauge`、`1`、`instant`；程序 ID 上限 | — | 無 | 讀一個檔 | ✔ `/proc/sys/kernel/pid_max` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源讀值；相等 |
+| `process.alive`<br>程序存活 | `name`（string；必填；1～15 bytes，完全相符） | 真＝至少一個非 zombie 程序的程序名等於 `name`<br>`bool` | — | 無 | 掃描全部程序 | ✔ `/proc/<pid>/comm`、`stat` 狀態欄 | ✔ sysctl `kern.proc.all`（`p_comm`、`p_stat`） | `pgrep -x <name>` 的 exit code |
+| `process.count`<br>程序數 | — | 程序數，含 zombie<br>`number`、`gauge`、`1`、`instant` | — | 無 | 掃描全部程序 | ✔ `/proc` 下數字目錄數 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `ls -d /proc/[0-9]*` 計數；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
+| `process.max`<br>程序 ID 上限 | — | 程序 ID 的上限值，約等於可同時存在的程序數上限<br>`number`、`gauge`、`1`、`instant` | — | 無 | 讀一個檔 | ✔ `/proc/sys/kernel/pid_max` | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | 同源讀值；相等 |
+| `process.running_count`<br>執行中程序數 | — | 狀態為 R（執行中或可執行）的程序數<br>`number`、`gauge`、`1`、`instant` | — | 無 | 掃描全部程序 | ✔ `/proc/<pid>/stat` 狀態欄為 R 者 | ✘ 本能力只支援 Linux：取自 `/proc`，macOS 無此來源 | `ps -eo stat=` 中 R 開頭者計數；呼叫前後各跑一次，值落在兩者區間外擴 max(3, 5%) 內 |
 
 - `process.count`、`process.running_count` 在 `/proc` 以 hidepid 掛載、看不到其他帳號的程序時記 `process_visibility_restricted`，不記不完整的計數；`process.max` 不受影響。
-
-### `network` 模組
-
-| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
-|------|------|--------|----------|--------|------|-------|-------------|----------|
-| `network.tcp_connect` | `host`（string；必填）<br>`port`（int；必填；1～65535）<br>`connect_timeout_ms`（int；選填；預設 `3000`；應小於項目逾時，否則連不上會記成逾時而不是假） | `bool`；真＝三向交握完成；假＝被拒、被重設、不可達或超過 `connect_timeout_ms`；只代表從收集器主機連得上，不代表外部入口可用 | — | 目標端留連線紀錄，可能觸發連線封鎖規則 | 一次交握 | ✔ 對 `host:port` 發起 TCP 連線 | ✔ 對 `host:port` 發起 TCP 連線 | `nc -z -w <秒> host port` |
-
-### `http` 模組
-
-| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
-|------|------|--------|----------|--------|------|-------|-------------|----------|
-| `http.status_code` | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`） | `number`、`gauge`、`1`、`instant`；第一個回應的狀態碼 | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s -o /dev/null -w '%{http_code}' <url>`（不加 `-L`） |
-| `http.body_contains` | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`keyword`（string；必填；非空） | `bool`；真＝回應本文（任何狀態碼）含 `keyword` 位元組序列，區分大小寫 | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s <url> \| grep -F -q <keyword>` |
-| `http.json_value` | `url`（string；必填；http 或 https，不得含帳密）<br>`headers`（string map；選填；值可為 secret 引用）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`json_pointer`（string；必填；RFC 6901） | `item`、`item`、`item`、`item`；`json_pointer` 指到的值；`value_type` 由項目宣告，宣告為 number 時 `kind`、`unit`、`window` 也由項目宣告，其他型別三者不適用 | — | 目標端留存取紀錄；有副作用的端點不得設為目標 | 每次一個 GET，不跟隨重導向、不走 proxy；每次重新連線與 TLS 交握，本文最多讀 1 MiB | ✔ `url` 的 GET 回應 | ✔ `url` 的 GET 回應 | `curl -s <url> \| jq` 取同一路徑 |
-
-- 本文只讀前 1 MiB：`body_contains` 在其中找到即為真，找不到且本文更長時記 `body_too_large`；`json_value` 本文超過即記 `body_too_large`。關鍵字以位元組比對，gzip 依 Go 預設解壓，非 UTF-8 頁面的比對結果由設定者負責。
-
-### `nifi` 模組
-
-| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
-|------|------|--------|----------|--------|------|-------|-------------|----------|
-| `nifi.pg_running_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 runningCount；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `runningCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `runningCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
-| `nifi.pg_stopped_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 stoppedCount；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `stoppedCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `stoppedCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
-| `nifi.pg_invalid_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 invalidCount；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `invalidCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `invalidCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
-| `nifi.pg_disabled_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 disabledCount；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `disabledCount` | ✔ `GET /nifi-api/process-groups/{id}` 的 `disabledCount` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
-| `nifi.pg_queued_count` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`1`、`instant`；PG 的 status.aggregateSnapshot.flowFilesQueued；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.flowFilesQueued` | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.flowFilesQueued` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
-| `nifi.pg_queued_bytes` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`pg_id`（string；必填；UUID） | `number`、`gauge`、`bytes`、`instant`；PG 的 status.aggregateSnapshot.bytesQueued；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；大型 PG 回應較大 | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.bytesQueued` | ✔ `GET /nifi-api/process-groups/{id}` 的 `status.aggregateSnapshot.bytesQueued` | 該 PG 處理器全停時與 NiFi API 的 PG 狀態逐值相等 |
-| `nifi.repo_used_bytes` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `number`、`gauge`、`bytes`、`instant`；`repository` 所指 repository 的 usedSpaceBytes；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `usedSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `usedSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
-| `nifi.repo_free_bytes` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `number`、`gauge`、`bytes`、`instant`；`repository` 所指 repository 的 freeSpaceBytes；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `freeSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `freeSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
-| `nifi.repo_total_bytes` | `base_url`（string；必填）<br>`username`（string；選填）<br>`password`（string；選填；有 `username` 時必填；`secret`）<br>`ca_file`（string；選填）<br>`tls_skip_verify`（bool；選填；預設 `false`）<br>`repository`（string；必填；flowfile、content、provenance）<br>`identifier`（string；選填） | `number`、`gauge`、`bytes`、`instant`；`repository` 所指 repository 的 totalSpaceBytes；叢集時為 NiFi 合併後的值，合併方式未驗證 | — | 有帳號時取 token 會在 NiFi 留登入紀錄；其餘只送 GET | 每次一個 GET，token 常駐重用到 401 才重取；system-diagnostics 回應較大 | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `totalSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `totalSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
-
-- `base_url` 填到 NiFi 根（如 `https://lan.example.com:8443`），不含 `/nifi-api`，模組自行附加。有 `username` 時 token 依 `base_url`＋`username` 共用並常駐，遇 401 只重登一次，仍失敗記 `nifi_http_status: 401`；登入非 2xx 記 `nifi_auth_failed`。
-- `flowfile` repository 只有一份，忽略 `identifier`；`content`、`provenance` 依 `identifier` 選取，未給時須恰一份，多份記 `repository_ambiguous`，無相符記 `repository_not_found`。
-
-### `file` 模組
-
-| 能力 | 參數 | 值語意 | 重設來源 | 副作用 | 成本 | Linux | macOS arm64 | 比對基準 |
-|------|------|--------|----------|--------|------|-------|-------------|----------|
-| `file.sha256` | `path`（string；必填；絕對路徑，跟隨 symlink；只收一般檔） | `text`；檔案內容的 SHA-256，64 字元小寫 hex | — | 無 | 每次讀完整個檔案；大檔要調高 `timeout_seconds` 或拉長週期 | ✔ 讀取檔案內容 | ✔ 讀取檔案內容 | `sha256sum <path>` 第一欄；相等 |
-
-- 讀取以收集器帳號進行，讀不到的檔要先給該帳號讀取權限。不存在記 `file_not_found`；無權限、目錄、FIFO 或裝置檔等非一般檔與讀取錯誤記 `file_unreadable`，都不記值。
-- 讀取時間隨檔案大小成長，超過項目逾時記 `timeout`；監看大檔前先以 `time sha256sum <path>` 估時間，再設 `timeout_seconds`。
 
 ### 自訂 script 規約
 
