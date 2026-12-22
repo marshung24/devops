@@ -84,7 +84,7 @@ Linux `aarch64` 與 macOS `arm64` 只驗過建置與不依賴平台的單元測�
    [ -n "$p" ] && sudo install -m 0755 "dist/$p/monitor-agent" /usr/local/bin/monitor-agent
    ```
 
-4. 設定：把 `config-example/agent.toml` 複製成設定目錄下的 `agent.toml`（擁有者 root、`0644`），改 `agent.id` 與項目；macOS 另把 `agent.state_dir` 改成 `/usr/local/var/monitor-agent`。再以 root shell（`sudo -s`）在設定目錄依〈API 與測試工具〉的「憑證、token 與白名單」產生 TLS 與 token，權限規則見〈設定〉的檔案權限。
+4. 設定：把 `config-example/agent.toml` 複製成設定目錄下的 `agent.toml`（擁有者 root、`0644`），改 `agent.id` 與項目；macOS 另把 `agent.state_dir` 改成 `/usr/local/var/monitor-agent`。再依〈API 與測試工具〉的「憑證、token 與白名單」產生 TLS 與 token，權限規則見〈設定〉的檔案權限。
 5. 放服務檔並啟用：
 
    ```sh
@@ -487,7 +487,7 @@ value_type = "bool"
 
 ### 隨附 script
 
-通用流程放在 [scripts/](scripts/)，隨服務目錄同步到主機；特定應用的 URL、欄位名與成功條件只寫在主機的項目設定，帳密以 secret 引用傳入，不進 repo。安裝：`sudo install -D -m 0755 -o root -g root scripts/<檔名> /usr/local/libexec/monitor-agent/<檔名>`（目錄與檔案須為 root 所有、他人不可寫）。
+通用流程放在 [scripts/](scripts/)，隨服務目錄同步到主機（`agent-cert.sh` 是換證用的維運工具、`templates/` 是範本，都不當項目 script 安裝）；特定應用的 URL、欄位名與成功條件只寫在主機的項目設定，帳密以 secret 引用傳入，不進 repo。安裝：`sudo install -D -m 0755 -o root -g root scripts/<檔名> /usr/local/libexec/monitor-agent/<檔名>`（目錄與檔案須為 root 所有、他人不可寫）。
 
 **`http-login-check.py`**：先以 JSON POST 登入取 token，再帶 `Authorization: Bearer <token>` GET 一個需登入的端點，兩段都符合條件才算通過。只用 Python 3 標準函式庫。
 
@@ -553,19 +553,16 @@ API 只開 HTTPS（最低 TLS 1.2），每個請求都要通過來源白名單�
 
 ### 憑證、token 與白名單
 
-以下在收集器主機、設定檔所在目錄執行；路徑對應 [config-example/agent.toml](config-example/agent.toml) 的 `[api]`。權限規則見〈設定〉的檔案權限。
+以下在收集器主機執行：憑證在服務目錄（`~/monitor-agent`）用換證工具，token 以 root shell（`sudo -s`）在設定檔所在目錄產生；路徑對應 [config-example/agent.toml](config-example/agent.toml) 的 `[api]`。權限規則見〈設定〉的檔案權限。
 
-1. **TLS 憑證與私鑰**：自簽即可，中央或測試工具以指紋釘選；已有內部 CA 簽發的憑證也可直接用。SAN 填中央連線時用的主機名或 IP。
+1. **TLS 憑證與私鑰**：每台在本機各自自簽，私鑰不離開主機；中央以指紋釘選（信任方式見〈憑證信任與換證〉）。用服務目錄的換證工具產生並放到預設路徑，SAN 填中央連線時用的位址：連 IP 填 `IP:<位址>`，連網域填 `DNS:<名稱>`，兩者可逗號並列。
 
    ```sh
-   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 825 \
-     -subj "/CN=agent.lan.example.com" -addext "subjectAltName=DNS:agent.lan.example.com" \
-     -keyout secrets/agent.key -out tls/agent.crt
-   chown <收集器帳號> secrets/agent.key && chmod 600 secrets/agent.key
-   chmod 644 tls/agent.crt   # 擁有者為 root 或收集器帳號，群組與其他人不可寫
+   sudo sh scripts/agent-cert.sh issue --san IP:192.0.2.10   # 印出指紋與到期時間
+   sudo sh scripts/agent-cert.sh apply                       # 首次安裝只放檔，不重啟
    ```
 
-   憑證與私鑰不成對或不是 PEM 時啟動失敗。
+   印出的指紋跟 token 一起交給中央登記。已有內部 CA 簽發的憑證也可直接放到 `tls/agent.crt`、`secrets/agent.key`；憑證與私鑰不成對或不是 PEM 時啟動失敗。
 2. **token**：至少 32 bytes（去尾端換行後）；同一 token 給中央與測試工具，交付走帶外管道，不放進 repo 或命令列參數。
 
    ```sh
@@ -582,6 +579,29 @@ API 只開 HTTPS（最低 TLS 1.2），每個請求都要通過來源白名單�
 
 4. **確認**：重啟後從中央所在主機以測試工具取一批（見下節）；回 403 `forbidden_source` 表示來源不在白名單，401 `unauthorized` 表示 token 不符。收集器 log 只記被拒與 5xx 請求的來源 IP、路徑與代碼，不記 token。
 
+### 憑證信任與換證
+
+- **信任方式**：預設每台自簽、中央逐台釘指紋（`--fingerprint`）；指紋在收集器主機上取，經可信管道交中央，不從網路連線取。主機多、不想逐台登記時才用內部 CA，中央只信任 CA（`--ca-file`），各台仍在本機產生私鑰再送簽。
+- **兩種驗證的差異**：
+
+  | | 指紋釘選 | CA |
+  |---|---|---|
+  | 比對 | 葉憑證 DER 的 SHA-256 | 憑證鏈與連線位址 |
+  | SAN | 不比對 | 連 IP 只比對 IP SAN（不看 DNS SAN 與 CN），連網域比對 DNS SAN |
+  | 效期 | 不驗，過期照常連線 | 驗，過期即握手失敗 |
+  | 換證時中央 | 要更新指紋 | 不用改；換 CA 時 CA 檔可並列新舊兩張過渡 |
+
+  連 IP 時兩種都不送 SNI。到期由中央監看（docs〈中央義務〉），收集器不回報自身憑證。
+- **Let's Encrypt**：只適用中央以網域連線，且要能控制該網域的公開 DNS（DNS-01，不必開 80/443）；續期後要重啟收集器，中央改用 `--ca-file`。私有 IP 任何公開 CA 都不簽；公開 IP 的 IP 憑證效期約 6 天且要開 80 或 443 驗證，不適用。
+- **換證流程**（換證工具 `scripts/agent-cert.sh`，在收集器主機以 root 執行）：
+
+  1. `issue --san <SAN> [--days N]`：新私鑰與憑證放到設定目錄的 `pending/`，不動使用中的檔案；印出新指紋與到期時間。`--days` 預設 825；`pending/` 已有檔案時拒絕。
+  2. 新指紋經可信管道交中央預先登記。
+  3. `apply [--connect HOST:PORT] [--wait SECONDS]`：使用中的檔案備份成 `.prev`，換上新檔並設權限，重啟服務，再以 TLS 連本機 API（預設 `127.0.0.1:9851`，`api.listen` 綁特定位址時用 `--connect` 指定）比對線上憑證指紋。在 `--wait`（預設 30 秒）內等於新指紋才算成功；否則還原舊檔並重啟、exit 1，`pending/` 保留供排查。
+  4. 中央確認連得上後移除舊指紋。
+
+  `show` 印出使用中與 `pending/` 憑證的指紋、到期時間與 SAN。重啟期間 API 短暫中斷、進行中的採集取消，跨過的格點不補跑；已存的結果保留，中央之後補取。懷疑私鑰外洩時不能靠舊通道交付新指紋，須經獨立管道重新登記。設定目錄不在預設位置時，各子指令加 `--config-dir <目錄>`。
+
 ### 測試取值工具 monitor-agent-pull
 
 驗收 API 用的客戶端，照中央義務跑一輪：驗伺服器憑證、取批、寫出 stdout、確認，有積壓就同一輪取到 `more` 為 false。落地、去重與續傳不做，結果自行導向檔案保存。
@@ -595,7 +615,7 @@ monitor-agent-pull --url https://agent.lan.example.com:9851 --token-file ./token
 - `--token-file`：token 只從檔案讀，去掉尾端換行；不提供命令列 token 參數。
 - `--fingerprint` 與 `--ca-file` 必須且只能給一個；憑證驗證失敗時在握手中止，token 不送出。
   - `--fingerprint`：伺服器葉憑證 DER 的 SHA-256，用於自簽憑證；冒號可有可無、不分大小寫。在收集器主機上對 API 憑證檔取得：`openssl x509 -in <API 憑證檔> -noout -fingerprint -sha256`。勿從網路連線取指紋，否則失去釘選意義。
-  - `--ca-file`：PEM 格式 CA 憑證，照標準鏈驗證並核對主機名。
+  - `--ca-file`：PEM 格式 CA 憑證，可並列多張；照標準鏈驗證並核對連線位址（差異見〈憑證信任與換證〉）。
 - `--timeout`：單一請求逾時，預設 `30s`。
 
 輸出：
