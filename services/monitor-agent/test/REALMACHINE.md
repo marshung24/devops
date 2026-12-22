@@ -1,4 +1,4 @@
-# monitor-agent 實機測項操作手冊（TC01、TC02、TC11、TC49）
+# monitor-agent 實機測項操作手冊（首期 TC01、TC02、TC11、TC49；第二期 T02-TC01、TC03、TC06）
 
 > 何時讀：拿到 Linux x86_64、Linux ARM64、macOS 13 arm64 三台實機，要跑實機測項時。讀了得到每步的指令、要存的輸出、判定方式與清理。
 > 各測項的前置、步驟與判定以本手冊為準；目前的實機驗證範圍見 [docs〈驗證範圍〉](../../../docs/monitor-agent/README.md#驗證範圍)。安裝步驟以 [README〈安裝與平台清冊〉](../README.md#安裝與平台清冊) 為準，這裡只指出各測項要在哪一步改什麼。
@@ -8,7 +8,7 @@
 | 環境 | 機器 | 權限 | 跑的測項 |
 |------|------|------|----------|
 | E-BLD | 開發機：本 repo、docker、可 ssh 到三台實機 | 一般帳號 | 建置與跨平台測試執行檔 |
-| E-LX | Linux x86_64 實機或 VM，systemd，未裝過收集器 | 可 sudo 的一般帳號 | TC01、TC02、TC11 |
+| E-LX | Linux x86_64 實機或 VM，systemd，未裝過收集器 | 可 sudo 的一般帳號 | TC01、TC02、TC11；第二期 T02-TC01、TC06，有 watcher 對照對象者另跑 T02-TC03 |
 | E-LA | Linux ARM64 實機或 VM，其餘同 E-LX | 同上 | TC01、TC02、TC11 |
 | E-MAC | macOS 13（Ventura）arm64 實機，未裝過收集器 | 可 sudo 的管理員帳號 | TC01、TC02、TC11、TC49 |
 
@@ -230,6 +230,97 @@ sudo mv "$C/agent.toml.tc11bak" "$C/agent.toml" && mrestart
 **判定**：`tc49.txt` 含 `--- PASS: TestTC49MachLoadFailure` 與結尾 `PASS`。測試以掛鉤讓 libSystem 符號解析失敗，斷言 `cpu_usage`、`mem_available_bytes`、`mem_used_percent` 為 `unsupported` 且 summary 註明解析失敗、`uptime_seconds` 有值（EXP1）；移除掛鉤後 `mem_available_bytes`、`mem_total_bytes` 有值且可用量 ≤ 總量（EXP2）。顯示 `no tests to run` 表示執行檔不是 darwin 版或測試名不符，需重做準備。
 
 **清理**：無（測試只在程序內替換掛鉤）。
+
+## 第二期（T02-TC01、TC06、TC03）
+
+> 何時讀：E-LX 要跑第二期實機測項時。測項定義與判準在測試計畫 T02，這裡寫每步的指令、要存的輸出與清理。只限 Linux。
+
+**順序**：每台 準備 → T02-TC01 → T02-TC06；有 watcher 對照對象的主機再跑 T02-TC03 → 第二期清理。三項共用一次安裝，不在測項之間移除。
+
+**準備**：E-BLD 與實機 shell 定義同首期〈準備〉（Linux）。依 README〈安裝〉第 2～5 步安裝並 `pullsetup`，主設定的 `[[item]]` 先只放首期 TC01 的 `tc01.uptime`；另在 `[exec]` 設 `max_concurrency = 64`，之後只換項目、以 HUP 生效。再定主要對象（T02-TDAT03）：
+
+```sh
+OSC="$H/test/tools/oscompare.sh"
+IF=$(ip route show default | awk '{ print $5; exit }')
+DEV=$(lsblk -rsno NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2 == "disk" { print $1; exit }')
+sudo cp -p "$C/agent.toml" "$C/agent.toml.t02bak"
+# setitems：以備份的主設定加上 stdin 的項目取代主設定（只換項目，HUP 即可生效）
+setitems() { { sudo cat "$C/agent.toml.t02bak"; cat; } | sudo tee "$C/agent.toml" >/dev/null; }
+```
+
+### T02-TC01 — 新能力與比對基準
+
+1. **取樣**：`sh "$OSC" items2 "$IF" "$DEV" | setitems`，`sudo -v` 後執行（約 5 分鐘；重啟時機與格點同首期 TC11）：
+
+   ```sh
+   sh "$OSC" sample2 "$R/t2tc01-osc" "$IF" "$DEV" -- sudo systemctl restart monitor-agent
+   PULL t2tc01
+   sh "$OSC" compare2 "$R/t2tc01-osc" "$R/t2tc01.jsonl" | tee $R/t2tc01-compare.txt
+   ```
+
+   counter 在格點前 1 秒與格點後 3 秒各讀一次，動態值同時讀；其餘在格點讀。輸出有 `NOTE 未滿 3 輪紀錄` 時再 `PULL t2tc01` 後重跑 compare，自重啟起 6 分鐘仍未滿即判 FAIL；`RESULT RERUN` 以新輸出目錄重跑本步。
+2. **首期 TC11 重跑**：`sh "$OSC" items "$IF" | setitems`，再照首期〈TC11〉步驟 1 取樣、PULL 與 compare（輸出 `tc11-osc/`、`tc11.jsonl`、`tc11-compare.txt`）；`[exec]` 已在主設定，不再追加。
+3. **範本落點**（E-BLD）：取回 `$R`，母體為 T02-TC01 步驟 3 所列 key；每個 key 對到 D02-DAT01 的列，其能力在本步 1、2 或 T02-TC06 的紀錄中要有 `success`。
+
+**判定**：`t2tc01-compare.txt` 的 `EXP1`、`EXP2` 行與結尾 `RESULT`（exit 0 全數 PASS、1 有 FAIL、2 需重跑）；EXP2 另核 README〈模組〉`os` 表的重設來源欄。`tc11-compare.txt` exit 0。EXP3 依 T02-TC01 於 E-BLD 人工核對。
+
+### T02-TC06 — 探索清單與預期集合
+
+1. **探索**：三項探索各一個 1 分鐘項目，`setitems` 後 `sudo systemctl reload monitor-agent`，等兩個格點後 `PULL t2tc06`。
+2. **預期集合**：以收集器帳號獨立算出，再依 README〈模組〉`os` 表後的預設排除規則篩選，三份皆依第一欄排序：
+
+   ```sh
+   # 掛載點：findmnt -T 對同一路徑疊掛時列出多筆，取最後一筆（可見頂層）的 ID，等於該列 ID 才列；失敗不列
+   sudo -u $U sh -c 'findmnt -rn -o ID,TARGET,FSTYPE | while read -r id target fstype; do
+     top=$(findmnt -no ID -T "$target" 2>/dev/null | tail -n 1) || continue
+     [ "$top" = "$id" ] && printf "%s %s\n" "$target" "$fstype"; done' > $R/t2tc06-exp-mounts-raw.txt
+   # 網卡：/proc/net/dev 中 /sys/class/net/<名稱>/device 存在者；裝置：/sys/block 全部
+   sed -n 's/^ *\([^:]*\):.*/\1/p' /proc/net/dev | while read -r n; do [ -e /sys/class/net/$n/device ] && echo $n; done > $R/t2tc06-exp-ifaces-raw.txt
+   ls /sys/block > $R/t2tc06-exp-devs-raw.txt
+   ```
+
+   `findmnt -T` 的路徑含空白或特殊字元時以 `-r` 的跳脫形式比對。
+3. **元素取值**：每個掛載點填 `disk_total_bytes`、`disk_free_bytes`、`disk_used_percent`、`disk_used_bytes`、`disk_inodes_total`、`disk_inodes_free`、`disk_readonly`；每張網卡填 `net_*` 全部 11 項；每個裝置填 `blk_*` 8 項；週期 1 分。與三項探索合計超過 64 項時分批。`setitems` 後 reload，等兩個格點後 `PULL t2tc06-fill`。
+
+**判定**：EXP1 三份清單與預期集合相等，且含 `/`、`$IF`、`$DEV`；EXP2 不含 `lo`、`veth*`、`docker0`、`br-*` 與 `/var/lib/docker`、`/run` 下的掛載點；EXP3 步驟 3 每項都有 `success`，`net_speed_mbps` 在 `speed` 不可讀或為負時可為 `unsupported`。
+
+### T02-TC03 — watcher 同時段對照
+
+**前置**：watcher 主機的 `.env` 與收集器主機的 secret 檔由負責人授權取得；應用值（URL、PG ID、帳號）只寫主機設定，帳密只寫設定目錄下的 secret 檔（收集器帳號擁有、`0600`），🚫 不進 repo、報告或測項輸出。`http-login-check.py` 依 README〈隨附 script〉安裝。
+
+1. **項目**：依 D02-DAT02 寫下列項目（id 為 `test/tools/watchercompare.sh` 的對照鍵），`setitems` 後 reload，健康 API 的 `config.last_reload.result` 為 `ok`、log 無驗證錯誤：
+
+   | id | 來源 |
+   |----|------|
+   | `tc03.nifi.stopped`、`tc03.nifi.invalid` | `nifi.pg_stopped_count`、`pg_invalid_count` |
+   | `tc03.nifi.content.<n>.used`、`.total` | content repository 每份（`identifier`）各一組 `nifi.repo_used_bytes`、`repo_total_bytes` |
+   | `tc03.nifi.flowfile.used`、`.total` | flowfile repository 一組 |
+   | `tc03.be.status`、`be.rc`、`be.ver`、`be.build` | 後端版本端點的 `http.status_code` 與 `http.json_value`（`/returnCode`、`/data/appVersion` 為 text，`/data/buildtime` 為 json） |
+   | `tc03.fe.status`、`tc03.fe.marker` | 前端首頁的 `http.status_code`、`http.body_contains` |
+   | `tc03.login` | `http-login-check.py`，週期 5 分；其餘 1 分 |
+
+2. **取樣**：記開始時刻（UTC），跑 ≥ 60 分鐘後 `PULL t2tc03`；1 分鐘項目各 ≥ 30 筆、登入 ≥ 8 筆有回應的紀錄才結束，不足就延長。記結束時刻。
+3. **watcher 匯出**（watcher 主機，唯讀）：
+
+   ```sh
+   cd ~/hes-proxy-watcher && docker compose exec -T watcher python3 -c '
+   import json, sqlite3, sys
+   c = sqlite3.connect("file:/data/watcher.db?mode=ro", uri=True); c.row_factory = sqlite3.Row
+   for r in c.execute("SELECT target, started_at, duration_ms, ok, http_status, stage, error_code, summary FROM probe_result"
+                      " WHERE started_at BETWEEN ? AND ? ORDER BY id", sys.argv[1:3]):
+       print(json.dumps(dict(r), ensure_ascii=False))' <開始> <結束> > watcher.jsonl
+   ```
+
+   `<開始>`、`<結束>` 為 `YYYY-MM-DDTHH:MM:SSZ`，前後各多取 3 分鐘。
+4. **比對**（E-BLD）：`test/tools/watchercompare.sh t2tc03.jsonl watcher.jsonl | tee t2tc03-compare.txt`。兩份輸入含應用值，比對完即刪除，只留 compare 輸出。
+
+**判定**：compare exit 0（每列 `PASS`、結尾 `RESULT PASS`）；exit 2 表示配對數不足，延長步驟 2 後重做 3、4。EXP3 看步驟 1 的 reload 結果與 log。
+
+**清理**：刪除本 TC 項目、secret 檔與 `/usr/local/libexec/monitor-agent/` 後重啟收集器（或直接做第二期清理）。🚫 不以錯誤密碼製造登入失敗。
+
+### 第二期清理
+
+`sudo mv "$C/agent.toml.t02bak" "$C/agent.toml"` 後依首期〈TC01〉的清理移除整套安裝，再 `sudo rm -rf /usr/local/libexec/monitor-agent`、`rm -f ~/ma-token`；`$R` 取回 E-BLD 後刪除。
 
 ## 最終清理
 

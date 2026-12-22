@@ -7,6 +7,11 @@
 #   oscompare.sh sample <輸出目錄> <介面> [-- <重啟指令...>]
 #                                                   在秒數 5～45 間執行重啟指令（可省略），之後取 ROUNDS（預設 4）個格點
 #   oscompare.sh compare <輸出目錄> <out.jsonl>     只看 observed_at ≥ 重啟前時刻的 tc11.* 紀錄，逐筆比對並判 EXP1～EXP4
+# T02-TH01 第二期新能力（T02-TC01，只限 Linux）：
+#   oscompare.sh items2 <介面> <裝置>               印出 D02-IF02、IF03 每項能力與 /etc/passwd 的 file.sha256，週期 1 分，id 為 tc01.*
+#   oscompare.sh sample2 <輸出目錄> <介面> <裝置> [-- <重啟指令...>]
+#                                                   同 sample 的重啟與格點；G−1 s、G+3 s 讀 counter 與動態值，G 讀其餘
+#   oscompare.sh compare2 <輸出目錄> <out.jsonl>    只看 tc01.* 紀錄，依 D02 比對基準判 EXP1、EXP2；exit 同 compare
 #
 # sample 的輸出目錄：
 #   t0          重啟前一刻的 epoch 毫秒
@@ -293,9 +298,312 @@ END {
 AWK
 }
 
+# ---- T02-TH01：第二期新能力（Linux）----
+# 讀值分兩種：kv（pre／post／inst 類，一行 key=value…）與 txt（每個文字值一行，key 與值以 tab 分隔）
+
+CPU_MODES="user nice system idle iowait irq softirq steal guest guest_nice total"
+# 能力清單：<id 後綴> <module> <capability> <參數種類 -|mode|path|iface|device|file>
+caps2() {
+  for m in $CPU_MODES; do echo "cpu_ticks.$m os cpu_ticks mode"; done
+  cat <<'EOF'
+interrupts os interrupts -
+context_switches os context_switches -
+fd_open os fd_open -
+fd_max os fd_max -
+swap_total_bytes os swap_total_bytes -
+swap_free_bytes os swap_free_bytes -
+cpu_count os cpu_count -
+os_release os os_release -
+uname os uname -
+arch os arch -
+hostname os hostname -
+process.count process count -
+process.running_count process running_count -
+process.max process max -
+disk_used_bytes os disk_used_bytes path
+disk_inodes_total os disk_inodes_total path
+disk_inodes_free os disk_inodes_free path
+disk_readonly os disk_readonly path
+blk_reads os blk_reads device
+blk_writes os blk_writes device
+blk_read_bytes os blk_read_bytes device
+blk_write_bytes os blk_write_bytes device
+blk_read_time_ms os blk_read_time_ms device
+blk_write_time_ms os blk_write_time_ms device
+blk_io_time_ms os blk_io_time_ms device
+blk_weighted_io_time_ms os blk_weighted_io_time_ms device
+net_rx_dropped os net_rx_dropped iface
+net_tx_dropped os net_tx_dropped iface
+net_operstate os net_operstate iface
+net_speed_mbps os net_speed_mbps iface
+net_type os net_type iface
+file.sha256 file sha256 file
+EOF
+}
+
+cmd_items2() {
+  [ $# -eq 2 ] || die "用法：items2 <介面> <裝置>"
+  caps2 | while read -r id mod cap kind; do
+    printf '\n[[item]]\nid = "tc01.%s"\ninterval_minutes = 1\nmodule = "%s"\ncapability = "%s"\n' "$id" "$mod" "$cap"
+    case $kind in
+      mode) printf 'params = { mode = "%s" }\n' "${id#cpu_ticks.}" ;;
+      path) echo 'params = { path = "/" }' ;;
+      iface) printf 'params = { interface = "%s" }\n' "$1" ;;
+      device) printf 'params = { device = "%s" }\n' "$2" ;;
+      file) echo 'params = { path = "/etc/passwd" }' ;;
+    esac
+  done
+}
+
+# read_edge <pre|post>：counter 與動態值，一行「類別 起 訖 key=value…」；counter 判定用 pre 的訖、post 的起
+read_edge() {
+  t=$(now_ms); f="$OUT/raw/$t-$1.txt"
+  {
+    echo "## stat"; awk '$1 == "cpu" || $1 == "ctxt"; $1 == "intr" { print $1, $2 }' /proc/stat
+    echo "## blk"; cat "/sys/block/$DEV/stat"
+    echo "## netdev"; grep -F "$IFACE:" /proc/net/dev
+    echo "## filenr"; cat /proc/sys/fs/file-nr
+    echo "## free"; free -b
+    echo "## pcount"; ls -d /proc/[0-9]* 2>/dev/null | wc -l
+    echo "## prun"; ps -eo stat= | grep -c "^R" || true
+    echo "## dfi"; df -iP /
+  } > "$f" 2>&1
+  e=$(now_ms)
+  echo "$1 $t $e $(awk -v ifc="$IFACE" -v modes="$CPU_MODES" '
+    /^## / { s = $2; next }
+    s == "stat" && $1 == "cpu" { n = split(modes, m, " "); for (i = 1; i < n; i++) { printf "ticks.%s=%s ", m[i], $(i + 1); if (i <= 8) tot += $(i + 1) }; printf "ticks.total=%.0f ", tot }
+    s == "stat" && $1 == "intr" { printf "intr=%s ", $2 }
+    s == "stat" && $1 == "ctxt" { printf "ctxt=%s ", $2 }
+    s == "blk" { for (i = 1; i <= 11; i++) printf "blk%d=%s ", i, $i }
+    s == "netdev" { sub(/:/, " "); if ($1 == ifc) printf "drop.rx=%s drop.tx=%s ", $5, $13 }
+    s == "filenr" { printf "fdopen=%s ", $1 }
+    s == "free" && $1 == "Swap:" { printf "swapfree=%s ", $4 }
+    s == "pcount" { printf "pcount=%s ", $1 }
+    s == "prun" { printf "prun=%s ", $1 }
+    s == "dfi" && $1 != "Filesystem" { printf "ifree=%s ", $4 }
+  ' "$f")" >> "$OUT/samples.txt"
+}
+
+# read_inst：格點時刻的相等類與 ±1% 類；kv 一行 inst，文字值每個一行 txt
+read_inst2() {
+  t=$(now_ms); f="$OUT/raw/$t-inst.txt"
+  {
+    echo "## df"; df -B1 -P /
+    echo "## dfi"; df -iP /
+    echo "## filemax"; cat /proc/sys/fs/file-max
+    echo "## free"; free -b
+    echo "## ncpu"; getconf _NPROCESSORS_ONLN
+    echo "## pidmax"; cat /proc/sys/kernel/pid_max
+    echo "## ro"; findmnt -T / -no OPTIONS | tail -n 1
+    echo "## speed"; cat "/sys/class/net/$IFACE/speed" 2>/dev/null || echo unsupported
+    echo "## type"; cat "/sys/class/net/$IFACE/type"
+  } > "$f" 2>&1
+  echo "inst $t $(awk '
+    /^## / { s = $2; next }
+    s == "df" && $1 != "Filesystem" { printf "total=%s used=%s ", $2, $3 }
+    s == "dfi" && $1 != "Filesystem" { printf "itotal=%s ", $2 }
+    s == "filemax" { printf "fdmax=%s ", $1 }
+    s == "free" && $1 == "Swap:" { printf "swaptotal=%s ", $2 }
+    s == "ncpu" { printf "ncpu=%s ", $1 }
+    s == "pidmax" { printf "pidmax=%s ", $1 }
+    s == "ro" { split($1, o, ","); printf "ro=%s ", (o[1] == "ro" ? "true" : "false") }
+    s == "speed" { printf "speed=%s ", ($1 ~ /^[0-9]+$/ ? $1 : "unsupported") }
+    s == "type" { printf "type=%s ", $1 }
+  ' "$f")" >> "$OUT/samples.txt"
+  # 文字值：讀取時刻沿用 t，原始輸出也存進同一檔
+  {
+    printf 'txt %s operstate\t%s\n' "$t" "$(cat "/sys/class/net/$IFACE/operstate")"
+    printf 'txt %s os_release\t%s\n' "$t" "$(. /etc/os-release && echo "$PRETTY_NAME")"
+    printf 'txt %s uname\t%s\n' "$t" "$(uname -snrvm)"
+    printf 'txt %s arch\t%s\n' "$t" "$(uname -m)"
+    printf 'txt %s hostname\t%s\n' "$t" "$(uname -n)"
+    printf 'txt %s sha\t%s\n' "$t" "$(sha256sum /etc/passwd | awk '{ print $1 }')"
+  } | tee -a "$f" >> "$OUT/samples.txt"
+}
+
+cmd_sample2() {
+  [ $# -ge 3 ] || die "用法：sample2 <輸出目錄> <介面> <裝置> [-- <重啟指令...>]"
+  [ "$OS" = Linux ] || die "sample2 只支援 Linux"
+  OUT=$1 IFACE=$2 DEV=$3; shift 3
+  [ "${1:-}" != -- ] || shift
+  [ -r "/sys/block/$DEV/stat" ] || die "讀不到 /sys/block/$DEV/stat"
+  mkdir -p "$OUT/raw"; : > "$OUT/samples.txt"
+  while :; do s=$(($(date +%s) % 60)); [ "$s" -lt 5 ] || [ "$s" -gt 45 ] || break; sleep 1; done
+  now_ms > "$OUT/t0"
+  if [ $# -gt 0 ]; then echo "restart: $*"; "$@"; fi
+  g=$(( ($(now_ms) / 60000 + 1) * 60000 ))
+  [ $((g - $(now_ms))) -gt 2000 ] || g=$((g + 60000))
+  round=1
+  while [ "$round" -le "$ROUNDS" ]; do
+    sleep_until $((g - 1000)); read_edge pre
+    sleep_until "$g"; read_inst2
+    sleep_until $((g + 3000)); read_edge post
+    echo "round $round grid=$g done"
+    g=$((g + 60000)) round=$((round + 1))
+  done
+  echo "samples: $OUT/samples.txt"
+}
+
+cmd_compare2() {
+  [ $# -eq 2 ] || die "用法：compare2 <輸出目錄> <out.jsonl>"
+  [ -s "$1/samples.txt" ] && [ -s "$1/t0" ] || die "缺 $1/samples.txt 或 $1/t0，先跑 sample2"
+  [ -r "$2" ] || die "讀不到 $2"
+  awk -v t0="$(cat "$1/t0")" -v caps="$(caps2 | awk '{ printf "%s ", $1 }')" -f /dev/stdin "$1/samples.txt" "$2" <<'AWK'
+function ms(s,   y, m, d, era, yoe, doy, doe) {
+  y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+  if (m <= 2) y--
+  era = int(y / 400); yoe = y - era * 400
+  doy = int((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + d - 1
+  doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+  return ((era * 146097 + doe - 719468) * 86400 + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + substr(s, 18, 2)) * 1000 + substr(s, 21, 3)
+}
+# str(src, key)：JSON 字串值（處理 \" 與 \\ 跳脫）；null 或非字串回原字面，缺鍵回 "null"
+function str(src, key,   p, rest, out, c, i) {
+  p = index(src, "\"" key "\":")
+  if (!p) return "null"
+  rest = substr(src, p + length(key) + 3)
+  if (substr(rest, 1, 1) != "\"") { sub(/[,}].*/, "", rest); return rest }
+  out = ""
+  for (i = 2; i <= length(rest); i++) {
+    c = substr(rest, i, 1)
+    if (c == "\\") { i++; out = out substr(rest, i, 1); continue }
+    if (c == "\"") break
+    out = out c
+  }
+  return out
+}
+function abs(x) { return x < 0 ? -x : x }
+function max(a, b) { return a > b ? a : b }
+function min(a, b) { return a < b ? a : b }
+function out(res, msg) {
+  print res, item, obs, "value=" val, msg
+  if (res == "FAIL") { fails++; exp1fail++ } else if (res == "PASS") cmp[cap]++
+}
+# edge(類別, 時刻)：包住該時刻的最近 pre（訖 < t）或 post（起 > t）索引，找不到回 0
+function edge(c, t, lim,   i, best, bd, ref) {
+  best = 0; bd = -1
+  for (i = 1; i <= ns[c]; i++) {
+    ref = c == "pre" ? se[c, i] : st[c, i]
+    if (c == "pre" ? ref >= t : ref <= lim) continue
+    if (bd < 0 || abs(ref - t) < bd) { bd = abs(ref - t); best = i }
+  }
+  return bd > 10000 ? 0 : best
+}
+function nearest(c, t,   i, best, bd) {
+  best = 0; bd = -1
+  for (i = 1; i <= ns[c]; i++) if (bd < 0 || abs(st[c, i] - t) < bd) { bd = abs(st[c, i] - t); best = i }
+  return bd > 2000 ? 0 : best
+}
+
+# samples.txt：pre／post <起> <訖> k=v…；inst <起> k=v…；txt <起> <key>\t<值>
+FNR == NR {
+  c = $1
+  if (c == "txt") { split($0, tp, "\t"); k = $3; sub(/\t.*/, "", k); n = ++nt[k]; tt[k, n] = $2; tv[k, n] = tp[2]; next }
+  n = ++ns[c]; st[c, n] = $2; first = 3
+  if (c != "inst") { se[c, n] = $3; first = 4 }
+  for (i = first; i <= NF; i++) { split($i, kv, "="); sv[c, n, kv[1]] = kv[2] }
+  next
+}
+index($0, "\"kind\":\"record\"") == 0 { next }
+{
+  p = index($0, "\"record\":{"); q = index($0, "\"definition\":")
+  if (!p || !q) next
+  rec = substr($0, p, q - p); def = substr($0, q)
+  item = str(rec, "item_id"); if (substr(item, 1, 5) != "tc01.") next
+  # 只判 caps2 母體：準備步驟保留的首期 tc01.uptime 等項目不納入
+  if (!nwant) { nw = split(caps, wl, " "); for (k = 1; k <= nw; k++) want[wl[k]] = 1; nwant = 1 }
+  if (!(substr(item, 6) in want)) next
+  obs = str(rec, "observed_at"); if (ms(obs) < t0 + 0) next
+  key = str(rec, "stream_epoch") ":" str(rec, "seq"); if (key in seen) next
+  seen[key] = 1
+  cap = substr(item, 6); val = str(rec, "value"); status = str(rec, "status"); t = ms(obs); dur = str(rec, "duration_ms") + 0
+  nrec[cap]++
+
+  # 計數與比對方式：counter 區間、動態外擴、±1% 總量、其餘相等
+  ck = ""; dk = ""; ek = ""; xk = ""; mul = 1
+  if (cap ~ /^cpu_ticks\./) ck = "ticks." substr(cap, 11)
+  else if (cap == "interrupts") ck = "intr"; else if (cap == "context_switches") ck = "ctxt"
+  else if (cap ~ /^blk_/) {
+    split("blk_reads:1 blk_read_bytes:3 blk_read_time_ms:4 blk_writes:5 blk_write_bytes:7 blk_write_time_ms:8 blk_io_time_ms:10 blk_weighted_io_time_ms:11", bm, " ")
+    for (i in bm) { split(bm[i], b2, ":"); if (b2[1] == cap) ck = "blk" b2[2] }
+    if (cap ~ /_bytes$/) mul = 512
+  }
+  else if (cap == "net_rx_dropped") ck = "drop.rx"; else if (cap == "net_tx_dropped") ck = "drop.tx"
+  else if (cap == "fd_open") dk = "fdopen"; else if (cap == "swap_free_bytes") dk = "swapfree"
+  else if (cap == "process.count") dk = "pcount"; else if (cap == "process.running_count") dk = "prun"
+  else if (cap == "disk_inodes_free") dk = "ifree"
+  else if (cap == "fd_max") ek = "fdmax"; else if (cap == "swap_total_bytes") ek = "swaptotal"
+  else if (cap == "cpu_count") ek = "ncpu"; else if (cap == "process.max") ek = "pidmax"
+  else if (cap == "disk_inodes_total") ek = "itotal"; else if (cap == "disk_readonly") ek = "ro"
+  else if (cap == "net_speed_mbps") ek = "speed"; else if (cap == "net_type") ek = "type"
+  else if (cap == "net_operstate") xk = "operstate"; else if (cap == "file.sha256") xk = "sha"
+  else if (cap ~ /^(os_release|uname|arch|hostname)$/) xk = cap
+
+  # EXP2：counter 定義與相鄰筆不下降
+  if (ck != "") {
+    if (!(index(def, "\"kind\":\"counter\"") && index(def, "\"window\":\"since_counter_reset\""))) exp2bad = exp2bad " " item "(定義)"
+    if (status == "success") { if ((cap in last) && val + 0 < last[cap]) exp2bad = exp2bad " " item "(下降)"; last[cap] = val + 0 }
+  }
+
+  # EXP1：狀態；net_speed_mbps 在速率檔不可讀或為負時允許 unsupported
+  if (status != "success") {
+    i = nearest("inst", t)
+    if (cap == "net_speed_mbps" && status == "unsupported" && val == "null" && i && sv["inst", i, "speed"] == "unsupported") { out("PASS", "unsupported 與速率檔一致"); next }
+    out("FAIL", "status=" status); next
+  }
+  v = val + 0
+  if (ck != "") {
+    b = edge("pre", t, 0); a = edge("post", t, t + dur)
+    if (!b || !a) { out("SKIP", "未比對：無包住呼叫的前後讀值"); next }
+    lo = sv["pre", b, ck] * mul; hi = sv["post", a, ck] * mul
+    out(sv["pre", b, ck] != "" && v >= lo && v <= hi ? "PASS" : "FAIL", "ref=[" sprintf("%.0f", lo) "," sprintf("%.0f", hi) "] tol=含端點")
+    next
+  }
+  if (dk != "") {
+    b = edge("pre", t, 0); a = edge("post", t, t + dur)
+    if (!b || !a) { out("SKIP", "未比對：無前後指令值"); next }
+    lo = min(sv["pre", b, dk], sv["post", a, dk]); hi = max(sv["pre", b, dk], sv["post", a, dk]); m = max(3, 0.05 * hi)
+    out(v >= lo - m && v <= hi + m ? "PASS" : "FAIL", "ref=[" lo "," hi "] tol=±" sprintf("%.0f", m))
+    next
+  }
+  i = nearest("inst", t)
+  if (!i) { out("SKIP", "未比對：格點讀值差超過 2 s"); next }
+  if (cap == "disk_used_bytes") {
+    r = sv["inst", i, "used"]; out(abs(v - r) <= 0.01 * sv["inst", i, "total"] ? "PASS" : "FAIL", "ref=" r " tol=±1% 總量"); next
+  }
+  if (ek != "") { r = sv["inst", i, ek]; out(val == r ? "PASS" : "FAIL", "ref=" r " tol=相等"); next }
+  if (xk != "") {
+    j = 0; for (k = 1; k <= nt[xk]; k++) if (abs(tt[xk, k] - t) <= 2000) j = k
+    if (!j) { out("SKIP", "未比對：無同格點文字讀值"); next }
+    out(val == tv[xk, j] ? "PASS" : "FAIL", "ref=" tv[xk, j] " tol=相等"); next
+  }
+  out("FAIL", "未知能力")
+}
+END {
+  print "----"
+  ncap = split(caps, all, " "); missing = ""; rerun = ""
+  for (k = 1; k <= ncap; k++) {
+    c = all[k]
+    if (nrec[c] < 3) missing = missing " " c "(" nrec[c] + 0 ")"
+    if (!cmp[c]) rerun = rerun " " c
+  }
+  if (missing != "") print "NOTE 未滿 3 輪紀錄（先再 PULL）：" missing
+  print (exp1fail ? "FAIL" : "PASS"), "EXP1", "新能力 success 且在比對基準內（FAIL " exp1fail + 0 " 筆）"
+  print (exp2bad == "" ? "PASS" : "FAIL"), "EXP2", "counter 定義 counter／since_counter_reset 且相鄰筆不下降（README 重設來源另人工核對）" exp2bad
+  if (exp2bad != "") fails++
+  if (fails) { print "RESULT FAIL"; exit 1 }
+  if (rerun != "") { print "RESULT RERUN 未比對的能力：" rerun; exit 2 }
+  print "RESULT PASS"
+}
+AWK
+}
+
 case ${1:-} in
   items) shift; cmd_items "$@" ;;
+  items2) shift; cmd_items2 "$@" ;;
+  sample2) shift; cmd_sample2 "$@" ;;
+  compare2) shift; cmd_compare2 "$@" ;;
   sample) shift; cmd_sample "$@" ;;
   compare) shift; cmd_compare "$@" ;;
-  *) die "用法：oscompare.sh items|sample|compare …（見檔頭）" ;;
+  *) die "用法：oscompare.sh items|sample|compare|items2|sample2|compare2 …（見檔頭）" ;;
 esac
