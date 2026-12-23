@@ -42,12 +42,12 @@ aid_a=$(HEALTH | jq -r .agent_id) aid_b=$(api_b HEALTH | jq -r .agent_id)
 sel() { rq --arg i "$1" --arg a "$2" "[.[] | select(.record.item_id == \$i and .record.agent_id == \$a)] | $3"; }
 
 ok=$(jq -n --argjson g "$(sel m.g "$aid_a" 'map(.record)')" --argjson c "$(sel m.c "$aid_a" 'map(.record)')" \
-  '($g | length > 0 and all(.status == "success" and .value == "42")) and ($c | length > 0 and all(.status == "success" and .value == "42"))')
+  "$JQ_DEFS"'($g | length > 0 and all(.status == "success" and val == "42")) and ($c | length > 0 and all(.status == "success" and val == "42"))')
 judge "EXP1 m.g、m.c 的 value 都是 42，m.c 未換算" "$ok" \
-  "m.g=$(sel m.g "$aid_a" 'map(.record | "\(.status)/\(.value)")') m.c=$(sel m.c "$aid_a" 'map(.record | "\(.status)/\(.value)")')"
+  "m.g=$(sel m.g "$aid_a" 'map(.record | "\(.status)/\(val)")') m.c=$(sel m.c "$aid_a" 'map(.record | "\(.status)/\(val)")')"
 
-dg=$(sel m.g "$aid_a" 'map(.definition.definition | {kind, unit, window, tags, target}) | unique')
-dc=$(sel m.c "$aid_a" 'map(.definition.definition | {kind, unit, window, tags, target}) | unique')
+dg=$(sel m.g "$aid_a" 'map(.definition.definition | .fields.value + {tags, target} | del(.value_type)) | unique')
+dc=$(sel m.c "$aid_a" 'map(.definition.definition | .fields.value + {tags, target} | del(.value_type)) | unique')
 ok=$(jq -n --argjson g "$dg" --argjson c "$dc" '
   $g == [{kind: "gauge", unit: "%", window: "moving_average:60", tags: {role: "g"}, target: "svc-g"}]
   and ($c | length) == 1 and $c[0].kind == "counter" and $c[0].unit == "bytes" and $c[0].tags == {role: "c"} and $c[0].target == "svc-c"

@@ -29,9 +29,9 @@ both_seen() { pull_sync; rq '[.[].record.item_id] | unique == ["cred", "selfkill
 wait_until 180 both_seen || note "3 分鐘內兩個項目未都出現"
 
 ok=$(rq '[.[] | select(.record.item_id == "selfkill") | .record] | length > 0
-  and all(.status == "nonzero_exit" and .value == null and (.error_summary // "" | contains("SIGTERM")))')
+  and all(.status == "nonzero_exit" and .values == null and (.error_summary // "" | contains("SIGTERM")))')
 judge "EXP1 selfkill 為 nonzero_exit、value null、摘要含 SIGTERM" "$ok" \
-  "$(rq '[.[] | select(.record.item_id == "selfkill") | .record | {status, value, error_summary}]')"
+  "$(rq '[.[] | select(.record.item_id == "selfkill") | .record | {status, values, error_summary}]')"
 
 ok=$(rq '[.[] | select(.record.item_id == "cred") | .definition.definition.source.env] | length > 0
   and all(type == "object" and length > 0 and all(.[]; type == "object" and keys == ["secret_file"] and (.secret_file | startswith("/"))))')

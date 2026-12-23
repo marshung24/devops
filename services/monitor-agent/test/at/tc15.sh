@@ -9,7 +9,7 @@ http_items='
 id = "ok"
 interval_minutes = 1
 module = "http"
-capability = "status_code"
+capability = "response"
 params = { url = "http://web:8080/ok" }
 
 [[item]]
@@ -17,7 +17,7 @@ id = "hang"
 interval_minutes = 1
 timeout_seconds = 90
 module = "http"
-capability = "status_code"
+capability = "response"
 params = { url = "http://web:8080/hang" }'
 {
   for c in cpu_usage uptime_seconds; do

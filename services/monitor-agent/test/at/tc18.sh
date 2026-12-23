@@ -30,7 +30,7 @@ k=$(jq '.records[-1].seq' "$MA_OUT/batch1.json")
 aid=$(jq -r .agent_id "$MA_OUT/batch1.json")
 note "N=$N E=$E k=$k agent_id=$aid"
 
-key='[.records[] | {agent_id, stream_epoch, seq, value}]'
+key='[.records[] | {agent_id, stream_epoch, seq, values}]'
 ok=$(jq -s --argjson n "$N" "map($key) as [\$a, \$b, \$c] | \$n > 0
   and (\$b | length) >= \$n and (\$c | length) >= \$n and \$a[:\$n] == \$b[:\$n] and \$a[:\$n] == \$c[:\$n]" \
   "$MA_OUT/batch1.json" "$MA_OUT/batch2.json" "$MA_OUT/batch3.json")

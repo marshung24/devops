@@ -23,17 +23,17 @@ agent_start
 all_seen() { pull_sync; rq '[.[].record.item_id] | unique | length == 10' | grep -q true; }
 wait_until 180 all_seen || note "3 分鐘內未達每項至少一筆"
 
-note "紀錄：$(rq '[.[] | .record | "\(.item_id)=\(.status):\(.value | tojson)"]')"
+note "紀錄：$(rq '[.[] | .record | "\(.item_id)=\(.status):\(val | tojson)"]')"
 ok=$(rq 'length > 0 and ([.[].record.item_id] | unique | length == 10) and all(.record.status == "success")')
 judge "EXP1 十個項目都有紀錄且 status 都是 success" "$ok" "$(rq '[.[] | .record | {item_id, status}] | group_by(.status) | map({(.[0].status): length}) | add')"
 
 for c in "${cases[@]}"; do
   IFS=: read -r s t v <<<"$c"
-  ok=$(rq --arg s "$s" --arg v "$v" '[.[] | select(.record.item_id | startswith($s + "_"))] | length > 0 and all(.record.value == $v)')
-  judge "EXP2 $s 的 value 逐字元等於 $(jq -Rc . <<<"$v")" "$ok" "$(rq --arg s "$s" '[.[] | select(.record.item_id | startswith($s + "_")) | .record.value] | unique')"
-  ok=$(rq --arg s "$s" '[.[] | select(.record.item_id | startswith($s + "_")) | .record] | (map(select(.item_id | endswith("_sh")) | .value) | unique) as $a
-    | (map(select(.item_id | endswith("_py")) | .value) | unique) as $b | ($a | length) == 1 and $a == $b')
-  judge "EXP3 $s 的 sh 與 python value 相同" "$ok" "$(rq --arg s "$s" '[.[] | select(.record.item_id | startswith($s + "_")) | "\(.record.item_id)=\(.record.value | tojson)"] | unique')"
-  ok=$(rq --arg s "$s" --arg t "$t" '[.[] | select(.record.item_id | startswith($s + "_"))] | length > 0 and all(.definition.definition.value_type == $t)')
-  judge "EXP4 $s 所附 definition.value_type 等於 $t" "$ok" "$(rq --arg s "$s" '[.[] | select(.record.item_id | startswith($s + "_")) | .definition.definition.value_type] | unique')"
+  ok=$(rq --arg s "$s" --arg v "$v" '[.[] | select(.record.item_id | startswith($s + "_"))] | length > 0 and all((.record | val) == $v)')
+  judge "EXP2 $s 的 value 逐字元等於 $(jq -Rc . <<<"$v")" "$ok" "$(rq --arg s "$s" '[.[] | select(.record.item_id | startswith($s + "_")) | (.record | val)] | unique')"
+  ok=$(rq --arg s "$s" '[.[] | select(.record.item_id | startswith($s + "_")) | .record] | (map(select(.item_id | endswith("_sh")) | val) | unique) as $a
+    | (map(select(.item_id | endswith("_py")) | val) | unique) as $b | ($a | length) == 1 and $a == $b')
+  judge "EXP3 $s 的 sh 與 python value 相同" "$ok" "$(rq --arg s "$s" '[.[] | select(.record.item_id | startswith($s + "_")) | "\(.record.item_id)=\((.record | val) | tojson)"] | unique')"
+  ok=$(rq --arg s "$s" --arg t "$t" '[.[] | select(.record.item_id | startswith($s + "_"))] | length > 0 and all(.definition.definition.fields.value.value_type == $t)')
+  judge "EXP4 $s 所附 definition.value_type 等於 $t" "$ok" "$(rq --arg s "$s" '[.[] | select(.record.item_id | startswith($s + "_")) | .definition.definition.fields.value.value_type] | unique')"
 done

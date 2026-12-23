@@ -50,7 +50,7 @@ exp_devs=$(dx sh -c 'ls /sys/block | grep -Ev "^(loop|ram|zram|dm-|md|nbd|sr|fd)
   jq -R -s -c 'split("\n") | map(select(length > 0)) | sort | map({device: .})')
 
 # got <capability>：該項目最後一筆 success 的清單
-got() { rq --arg i "$1" '[.[] | select(.record.item_id == $i and .record.status == "success") | .record.value] | last | fromjson'; }
+got() { rq --arg i "$1" '[.[] | select(.record.item_id == $i and .record.status == "success") | (.record | val)] | last | fromjson'; }
 gm=$(got discover_mounts) gi=$(got discover_interfaces) gd=$(got discover_block_devices)
 declare -A G=([mounts]=$gm [interfaces]=$gi [block_devices]=$gd) E=([mounts]=$exp_mounts [interfaces]=$exp_ifaces [block_devices]=$exp_devs)
 for name in mounts interfaces block_devices; do

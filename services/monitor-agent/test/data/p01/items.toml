@@ -1,6 +1,6 @@
-# T02-TDAT02 首期設定組：config-example/agent.toml 的項目、T01-TDAT03 v1、D01-IF08 每項 os 能力各一（/、eth0）
-# 只含項目與 [exec]，[agent]/[api] 由 test/at/lib.sh 的 set_config 接在前面；用於以首期與本期執行檔載入同一設定（T02-TC08）
-# 20 項同格點到期，預設名額 8 會隨機記 skipped（concurrency_full），故調高名額；收集器層級欄位不進有效定義
+# T02-TDAT02 首期設定組：config-example/agent.toml 的項目、T01-TDAT03 v1、首期 os 量所屬的每個能力各一（/、eth0）
+# 只含項目與 [exec]，[agent]/[api] 由 test/at/lib.sh 的 set_config 接在前面；用於 T02-TC08（本期能力名首期執行檔不認得，該測項不再適用）
+# 同格點到期的項目多，調高名額讓各項同時執行；收集器層級欄位不進有效定義
 
 [exec]
 max_concurrency = 32
@@ -10,7 +10,7 @@ id = "web.health"
 interval_minutes = 5
 timeout_seconds  = 20
 module = "http"
-capability = "status_code"
+capability = "response"
 params = { url = "https://wan.example.com/health", headers = { Authorization = { secret_file = "secrets/web-auth" } } }
 target = "web-frontend"
 tags   = { category = "app" }
@@ -38,61 +38,23 @@ module = "os"
 capability = "cpu_usage"
 
 [[item]]
-id = "os.mem_total_bytes"
+id = "os.memory"
 interval_minutes = 1
 module = "os"
-capability = "mem_total_bytes"
+capability = "memory"
 
 [[item]]
-id = "os.mem_available_bytes"
+id = "os.filesystem"
 interval_minutes = 1
 module = "os"
-capability = "mem_available_bytes"
-
-[[item]]
-id = "os.mem_used_percent"
-interval_minutes = 1
-module = "os"
-capability = "mem_used_percent"
-
-[[item]]
-id = "os.disk_total_bytes"
-interval_minutes = 1
-module = "os"
-capability = "disk_total_bytes"
+capability = "filesystem"
 params = { path = "/" }
 
 [[item]]
-id = "os.disk_free_bytes"
+id = "os.load"
 interval_minutes = 1
 module = "os"
-capability = "disk_free_bytes"
-params = { path = "/" }
-
-[[item]]
-id = "os.disk_used_percent"
-interval_minutes = 1
-module = "os"
-capability = "disk_used_percent"
-params = { path = "/" }
-
-[[item]]
-id = "os.load_1m"
-interval_minutes = 1
-module = "os"
-capability = "load_1m"
-
-[[item]]
-id = "os.load_5m"
-interval_minutes = 1
-module = "os"
-capability = "load_5m"
-
-[[item]]
-id = "os.load_15m"
-interval_minutes = 1
-module = "os"
-capability = "load_15m"
+capability = "load"
 
 [[item]]
 id = "os.uptime_seconds"
@@ -101,43 +63,8 @@ module = "os"
 capability = "uptime_seconds"
 
 [[item]]
-id = "os.net_rx_bytes"
+id = "os.net_stats"
 interval_minutes = 1
 module = "os"
-capability = "net_rx_bytes"
-params = { interface = "eth0" }
-
-[[item]]
-id = "os.net_tx_bytes"
-interval_minutes = 1
-module = "os"
-capability = "net_tx_bytes"
-params = { interface = "eth0" }
-
-[[item]]
-id = "os.net_rx_packets"
-interval_minutes = 1
-module = "os"
-capability = "net_rx_packets"
-params = { interface = "eth0" }
-
-[[item]]
-id = "os.net_tx_packets"
-interval_minutes = 1
-module = "os"
-capability = "net_tx_packets"
-params = { interface = "eth0" }
-
-[[item]]
-id = "os.net_rx_errors"
-interval_minutes = 1
-module = "os"
-capability = "net_rx_errors"
-params = { interface = "eth0" }
-
-[[item]]
-id = "os.net_tx_errors"
-interval_minutes = 1
-module = "os"
-capability = "net_tx_errors"
+capability = "net_stats"
 params = { interface = "eth0" }

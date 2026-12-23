@@ -38,8 +38,8 @@ pull_sync
 
 # rows：每筆 {i, v 版本, s slot_at 毫秒, o observed_at 毫秒, st 狀態, val, p 所附定義週期毫秒, k kind, u unit}
 rows=$(rq '[.[] | {i: .record.item_id, v: .record.def_version, s: (.record.slot_at | ms), o: (.record.observed_at | ms),
-  st: .record.status, val: .record.value, p: (.definition.definition.interval_minutes * 60000),
-  k: .definition.definition.kind, u: .definition.definition.unit}]')
+  st: .record.status, val: (.record | val), p: (.definition.definition.interval_minutes * 60000),
+  k: .definition.definition.fields.value.kind, u: .definition.definition.fields.value.unit}]')
 printf '%s\n' "$rows" > "$MA_OUT/rows.json"
 jr() { jq -c --argjson tr "$tr" --argjson te "$te" --argjson tf "$tf" --arg v1 "$v1" --arg v2 "$v2" \
   "def n: map(select(.i == \"n\")); def v1ok: .v == \$v1 and .k == \"gauge\" and .u == \"%\" and .p == 60000;
@@ -59,8 +59,9 @@ judge "EXP3 t 為 success/true、f 為 success/false、x 為 nonzero_exit、s �
     and (map(select(.i == "x")) | length > 0 and all(.st == "nonzero_exit"))
     and (map(select(.i == "s")) | any(.st == "skipped"))')" \
   "狀態=$(jr 'group_by(.i) | map({(.[0].i): (map("\(.st):\(.val)") | unique)}) | add')"
+# 相鄰間隔只看 tf 前 90 秒（最長逾時）以前的格點：s 在 tf 時可能仍在執行，該輪尚未寫入
 judge "EXP4 每項目 slot_at 不重複、同版相鄰間隔等於該版週期、n 的 success 值都是 42" \
   "$(jr '(group_by([.i, .s]) | all(length == 1))
-    and (group_by([.i, .v]) | all(sort_by(.s) as $r | [range(1; $r | length) | $r[.].s - $r[. - 1].s == $r[0].p] | all))
+    and (map(select(.s + 90000 < $tf)) | group_by([.i, .v]) | all(sort_by(.s) as $r | [range(1; $r | length) | $r[.].s - $r[. - 1].s == $r[0].p] | all))
     and (n | map(select(.st == "success")) | length > 0 and all(.val == "42"))')" \
-  "相鄰差=$(jr 'group_by([.i, .v]) | map({("\(.[0].i)@\(.[0].v)"): (sort_by(.s) | [range(1; length) as $k | .[$k].s - .[$k - 1].s] | unique)}) | add') n 值=$(jr '[n[] | select(.st == "success") | .val] | unique')"
+  "相鄰差=$(jr 'map(select(.s + 90000 < $tf)) | group_by([.i, .v]) | map({("\(.[0].i)@\(.[0].v)"): (sort_by(.s) | [range(1; length) as $k | .[$k].s - .[$k - 1].s] | unique)}) | add') n 值=$(jr '[n[] | select(.st == "success") | .val] | unique')"

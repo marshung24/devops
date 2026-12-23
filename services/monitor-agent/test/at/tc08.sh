@@ -15,7 +15,7 @@ agent_start
 skipped_seen() { pull_sync; rq 'any(.record.item_id == "sleep80" and .record.status == "skipped")' | grep -q true; }
 wait_until 240 skipped_seen || note "4 分鐘內 sleep80 未出現 skipped"
 sel() { rq --arg i "$1" "[.[] | select(.record.item_id == \$i) | .record] | $2"; }
-note "紀錄：$(rq '[.[] | .record | "\(.item_id)@\(.slot_at[11:16])=\(.status)/\(.skip_reason)/\(.duration_ms)/\(.value)"]')"
+note "紀錄：$(rq '[.[] | .record | "\(.item_id)@\(.slot_at[11:16])=\(.status)/\(.skip_reason)/\(.duration_ms)/\(val)"]')"
 
 judge "EXP1 fail 為 nonzero_exit 且摘要含 boom" "$(sel fail 'length > 0 and all(.status == "nonzero_exit" and (.error_summary // "" | contains("boom")))')" \
   "$(sel fail 'map({status, error_summary})')"
@@ -26,6 +26,6 @@ judge "EXP4 sleep80 至少一筆 skipped/previous_running 且 duration_ms null" 
   "$(sel sleep80 'any(.status == "skipped" and .skip_reason == "previous_running" and .duration_ms == null)')" \
   "$(sel sleep80 'map({slot_at, status, skip_reason, duration_ms})')"
 ok=$(rq '[.[] | .record | select((.item_id | IN("fail", "nonnum", "sleep120")) or (.item_id == "sleep80" and .status == "skipped"))]
-  | length > 0 and all(.value == null)')
+  | length > 0 and all(.values == null)')
 judge "EXP5 EXP1～4 所列紀錄 value 都是 null" "$ok" \
-  "$(rq '[.[] | .record | select((.item_id | IN("fail", "nonnum", "sleep120")) or (.item_id == "sleep80" and .status == "skipped")) | .value] | unique')"
+  "$(rq '[.[] | .record | select((.item_id | IN("fail", "nonnum", "sleep120")) or (.item_id == "sleep80" and .status == "skipped")) | val] | unique')"

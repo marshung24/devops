@@ -16,8 +16,9 @@ AGENT=$MA_ENV-agent
 CONF=/etc/monitor-agent/agent.toml
 SCRIPTS=/opt/ma-test/scripts
 URL=https://agent:9851
-# jq 共用定義：ms 把 API 的時間字面（YYYY-MM-DDTHH:MM:SS.mmmZ）轉成 epoch 毫秒
-JQ_DEFS='def ms: (.[0:19] + "Z" | fromdateiso8601) * 1000 + (.[20:23] | tonumber);'
+# jq 共用定義：ms 把 API 的時間字面（YYYY-MM-DDTHH:MM:SS.mmmZ）轉成 epoch 毫秒；
+# val 取紀錄單欄 value 的值、fv(欄) 取指定欄的值，欄位未成功或 values 為 null 時為 null
+JQ_DEFS='def ms: (.[0:19] + "Z" | fromdateiso8601) * 1000 + (.[20:23] | tonumber); def fv($f): .values[$f].value; def val: fv("value");'
 
 AT_TC="" AT_FAILS=0 AT_PASSES=0
 

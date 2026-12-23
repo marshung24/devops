@@ -8,10 +8,10 @@ item() { # <id> <capability> [params]
   [[ -z ${3:-} ]] || printf 'params = %s\n' "$3"
 }
 dev=$(dx sh -c 'ls /sys/block | head -1')
-note "B 組 blk_reads 的 device：$dev"
+note "B 組 block_stats 的 device：$dev"
 A() { item d_mounts discover_mounts; item d_ifaces discover_interfaces; item d_blk discover_block_devices; }
-B() { item inodes disk_inodes_free '{ path = "/share" }'; item rxdrop net_rx_dropped '{ interface = "eth0" }'
-  item blk blk_reads "{ device = \"$dev\" }"; }
+B() { item inodes filesystem '{ path = "/share" }'; item rxdrop net_stats '{ interface = "eth0" }'
+  item blk block_stats "{ device = \"$dev\" }"; }
 C() { A; B; }
 declare -A ids=([A]="d_mounts d_ifaces d_blk" [B]="inodes rxdrop blk" [C]="d_mounts d_ifaces d_blk inodes rxdrop blk")
 

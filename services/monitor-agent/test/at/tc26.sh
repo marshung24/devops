@@ -37,12 +37,12 @@ judge "EXP1 步驟 1 exit 1、POST /v1/ack 0 次；之後 BATCH 最小 seq 仍�
   "exit=${r1%% *} 代理請求=$(jq -s -c 'map("\(.method) \(.path) \(.status)")' "$MA_OUT/proxy-step1.jsonl") BATCH min seq=$(jq '[.records[].seq] | min' "$MA_OUT/batch1.json") to_seq=$(jq .pending_gap.to_seq "$MA_OUT/batch1.json")"
 
 # 第一批＝第一個缺口行之後、第二個缺口行之前（每批 dropped_total>0 都帶缺口行）
-judge "EXP2 步驟 2 exit 0；第一批含 gap 行，紀錄行含 observed_at 與原字面 value，且含 s0 起的身分" \
+judge "EXP2 步驟 2 exit 0；第一批含 gap 行，紀錄行含 observed_at 與原樣 values，且含 s0 起的身分" \
   "$(jq -s --arg r "${r2%% *}" --argjson s0 "$s0" --slurpfile b0 "$MA_OUT/batch0.json" '
-    ($b0[0] | {agent_id, stream_epoch, v: (.records | map({(.seq | tostring): .value}) | add)}) as $b
+    ($b0[0] | {agent_id, stream_epoch, v: (.records | map({(.seq | tostring): .values}) | add)}) as $b
     | (.[0].kind == "gap") as $gap
     | (.[1:] | (map(.kind) | index("gap")) as $e | if $e == null then . else .[:$e] end | map(.record)) as $recs
-    | $r == "0" and $gap and ($recs | length > 0 and all(.observed_at != null and (.value == $b.v[.seq | tostring] or $b.v[.seq | tostring] == null)))
+    | $r == "0" and $gap and ($recs | length > 0 and all(.observed_at != null and (.values == $b.v[.seq | tostring] or $b.v[.seq | tostring] == null)))
       and ($recs | any(.seq == $s0 and .agent_id == $b.agent_id and .stream_epoch == $b.stream_epoch))
       and ([$recs[] | select($b.v[.seq | tostring] != null)] | length > 0)' "$MA_OUT/out.jsonl")" \
   "exit=${r2%% *} 首行=$(head -1 "$MA_OUT/out.jsonl" | jq -c .) 行數=$(wc -l < "$MA_OUT/out.jsonl") 缺口行數=$(jq -s '[.[] | select(.kind == "gap")] | length' "$MA_OUT/out.jsonl") 紀錄 seq=$(jq -s -c '[.[] | select(.kind == "record") | .record.seq] | [min, max, length]' "$MA_OUT/out.jsonl")"

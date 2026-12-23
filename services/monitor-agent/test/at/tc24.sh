@@ -10,7 +10,7 @@ S_FILE=$SEC/ok-auth
 # PRE：帳密 S 寫成收集器帳號 0600 的 secret 檔；在現行設定後面加入 /hang 與 /ok 兩項並 reload
 eval "$(dx cat /share/tdat04/env)"
 echo "Basic $(dx openssl rand -hex 24)" | put_file "$S_FILE" monitor-agent:monitor-agent 0600
-printf '\n[[item]]\nid = "hang"\ninterval_minutes = 1\nmodule = "http"\ncapability = "status_code"\ntimeout_seconds = 20\nparams = { url = "%s/hang" }\n[[item]]\nid = "ok"\ninterval_minutes = 1\nmodule = "http"\ncapability = "status_code"\nparams = { url = "%s/ok", headers = { Authorization = { secret_file = "%s" } } }\n' \
+printf '\n[[item]]\nid = "hang"\ninterval_minutes = 1\nmodule = "http"\ncapability = "response"\ntimeout_seconds = 20\nparams = { url = "%s/hang" }\n[[item]]\nid = "ok"\ninterval_minutes = 1\nmodule = "http"\ncapability = "response"\nparams = { url = "%s/ok", headers = { Authorization = { secret_file = "%s" } } }\n' \
   "$WEB_URL" "$WEB_URL" "$S_FILE" |
   dxi sh -c 'cat "$1" - > "$1.new" && chmod 0644 "$1.new" && mv -f "$1.new" "$1"' _ "$CONF"
 tr=$(now_ms)
