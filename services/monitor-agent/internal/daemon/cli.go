@@ -18,7 +18,7 @@ import (
 )
 
 const usage = `usage:
-  monitor-agent run --config <path> [--log-level debug|info|warn|error]
+  monitor-agent run --config <path> [--log-level debug|info|warn|error] [--log-file <path>]
   monitor-agent version
 `
 
@@ -30,11 +30,12 @@ var logLevels = map[string]slog.Level{
 	"debug": slog.LevelDebug, "info": slog.LevelInfo, "warn": slog.LevelWarn, "error": slog.LevelError,
 }
 
-// command 是解析後的子指令；config、level 只在 run 有意義
+// command 是解析後的子指令；config、level、logFile 只在 run 有意義
 type command struct {
-	name   string
-	config string
-	level  slog.Level
+	name    string
+	config  string
+	level   slog.Level
+	logFile string // 空字串表示 log 走 stderr
 }
 
 // Main 是 monitor-agent 的進入點：args 不含程式名，version、commit 由建置寫入；回傳 exit code。
@@ -58,8 +59,17 @@ func cli(args []string, version, commit string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	// run：log 一律走 stderr；其他層經 slog 預設 logger 輸出的紀錄同樣套用白名單
-	log := NewLogger(stderr, cmd.level)
+	// run：log 走 stderr 或 --log-file；其他層經 slog 預設 logger 輸出的紀錄同樣套用白名單
+	w := stderr
+	if cmd.logFile != "" {
+		f, err := openLogFile(cmd.logFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "open --log-file: %v\n", err)
+			return 1
+		}
+		w = f
+	}
+	log := NewLogger(w, cmd.level)
 	slog.SetDefault(log)
 	sig := make(chan os.Signal, 4)
 	signal.Notify(sig, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
@@ -87,6 +97,7 @@ func parseArgs(args []string) (command, error) {
 	fs.SetOutput(io.Discard)
 	path := fs.String("config", "", "")
 	level := fs.String("log-level", "info", "")
+	logFile := fs.String("log-file", "", "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return command{}, err
 	}
@@ -100,5 +111,5 @@ func parseArgs(args []string) (command, error) {
 	if !ok {
 		return command{}, fmt.Errorf("invalid --log-level %q", *level)
 	}
-	return command{name: "run", config: *path, level: lv}, nil
+	return command{name: "run", config: *path, level: lv, logFile: *logFile}, nil
 }

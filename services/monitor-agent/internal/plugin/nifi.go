@@ -80,6 +80,12 @@ func (m *nifiModule) Close() {
 }
 
 // nifiError 是帶 reason 的取值失敗，Collect 轉成 Outcome
+// nifiBodyLimit、nifiTokenLimit 是資料與登入回應的本文上限，守住異常端點對記憶體的占用
+const (
+	nifiBodyLimit  = 8 << 20
+	nifiTokenLimit = 64 << 10
+)
+
 type nifiError struct{ reason, msg string }
 
 func (e *nifiError) Error() string { return e.reason + ": " + e.msg }
@@ -203,9 +209,9 @@ func nifiLogin(ctx context.Context, client *http.Client, base, user, pass string
 		return "", unwrapURLError(err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readCapped(resp.Body, nifiTokenLimit)
 	if err != nil {
-		return "", fmt.Errorf("讀登入回應: %w", err)
+		return "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return "", &nifiError{ReasonNiFiAuthFailed, fmt.Sprintf("登入回 %d", resp.StatusCode)}
@@ -232,11 +238,23 @@ func nifiGet(ctx context.Context, client *http.Client, rawURL, token string) (in
 		return 0, nil, unwrapURLError(err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readCapped(resp.Body, nifiBodyLimit)
 	if err != nil {
-		return 0, nil, fmt.Errorf("讀本文: %w", err)
+		return 0, nil, err
 	}
 	return resp.StatusCode, body, nil
+}
+
+// readCapped 讀本文至多 limit bytes；超過回 body_too_large，多讀 1 byte 判斷是否超過
+func readCapped(r io.Reader, limit int) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return nil, fmt.Errorf("讀本文: %w", err)
+	}
+	if len(body) > limit {
+		return nil, &nifiError{ReasonBodyTooLarge, fmt.Sprintf("回應本文超過 %d bytes", limit)}
+	}
+	return body, nil
 }
 
 // nifiNumbers 依各欄的 JSON pointer 取數字原字面；不存在或非數字的欄記 field_missing

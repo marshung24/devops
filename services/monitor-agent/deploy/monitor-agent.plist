@@ -10,6 +10,8 @@
 		<string>run</string>
 		<string>--config</string>
 		<string>/usr/local/etc/monitor-agent/agent.toml</string>
+		<string>--log-file</string>
+		<string>/usr/local/var/log/monitor-agent/monitor-agent.log</string>
 	</array>
 	<key>UserName</key>
 	<string>_monitoragent</string>
@@ -20,6 +22,6 @@
 	<key>KeepAlive</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/usr/local/var/log/monitor-agent/monitor-agent.log</string>
+	<string>/usr/local/var/log/monitor-agent/stderr.log</string>
 </dict>
 </plist>

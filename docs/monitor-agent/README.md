@@ -181,7 +181,8 @@
   - 有成功紀錄：距最近一次成功 ≤ `staleAfter` 為 `fresh`，否則 `stale`。
   - 沒有成功紀錄：距 `tracked_since` ≤ `staleAfter` 為 `pending`，否則 `stale`。`tracked_since` 是項目進入生效設定的時刻（啟動時即程序啟動時刻），reload 不重設；週期或逾時改了就用新值計算。
 - **可寫探測**：背景在狀態目錄建立、寫入（含 fsync）並刪除暫時檔 `.write-probe`，啟動時一次、之後每 60 秒一次；成功且暫存最近一次寫入成功才算可寫。不開 `store.db` 及其 `-wal`、`-shm`，因關閉會釋放 SQLite 的鎖。探測不在請求路徑上，不可寫最多延遲 60 秒反映；轉為不可寫與恢復時各記一次 warn。
-- **log**：`log/slog` TextHandler 寫到 stderr（由 journald 或 launchd 收集），時間為 UTC，等級由 `--log-level` 決定、預設 `info`。
+- **log**：`log/slog` TextHandler 寫到 stderr（Linux 由 journald 收集），或寫到 `--log-file` 指定的檔案（macOS 範本採用），時間為 UTC，等級由 `--log-level` 決定、預設 `info`。
+  - `--log-file` 檔案超過 10 MiB 時改名為 `<檔名>.1`（覆蓋舊的）再開新檔，磁碟占用至多約 20 MiB。未採 launchd `StandardErrorPath` 搭配 newsyslog，因 launchd 持有開啟中的檔案，改名式輪替後仍寫舊檔，占用無上限。
   - 屬性只留白名單鍵：`item_id`、`module`、`status`、`code`、`message`、`version`、`duration_ms`、`pid`、`config_path`、`script_path`，以及 API 被拒請求用的 `ip`、`method`、`path`；白名單外的鍵與群組內屬性一律丟棄。其他層錯誤只輸出代碼（`code`）與訊息（`message`），訊息不含機密由該層契約保證。
   - info：啟動、reload 成功（`version`）、停止。warn：reload 失敗的每項原因、暫存寫入或探測轉為失敗與恢復。debug：每一輪的 `item_id`、`status`、`duration_ms`（略過無耗時）。
 
@@ -360,7 +361,7 @@
   1. 來源：`api.allow_cidrs` 非空時，TCP 連線對端 IP 須落在任一 CIDR，否則 403 `forbidden_source`。IPv4 映射的 IPv6 位址先還原成 IPv4；不採信 `X-Forwarded-For` 等標頭。
   2. token：取 `Authorization: Bearer <token>`，scheme 不分大小寫；缺少、格式不符與錯誤都回 401 `unauthorized` 並附 `WWW-Authenticate: Bearer`，不區分原因。兩邊先取 SHA-256 摘要再常數時間比較；未採直接比原文，因長度不同會提早返回、洩漏 token 長度。記憶體只留 token 摘要。
   3. 路由：路徑不存在回 404 `not_found`；方法不符回 405 `method_not_allowed` 並附 `Allow`。身分檢查在路由之前，未授權者看不出哪些路徑存在。
-- **log**：只記被拒（401、403）與 5xx 的請求：時間、來源 IP、方法、路徑、HTTP 狀態與錯誤代碼；不記標頭與 body。
+- **log**：只記被拒（401、403）與 5xx 的請求：時間、來源 IP、方法、路徑、HTTP 狀態與錯誤代碼；不記標頭與 body。這些與 TLS 握手錯誤都不需認證即可觸發，API 層 log 合計每分鐘至多 60 筆（含上一分鐘的丟棄筆數摘要），超過的丟棄；方法與路徑各截到 256 bytes。未採逐筆全記，因連得到 port 者就能灌爆 log 所在磁碟。
 - **錯誤封套**：非 200 回應的 body 一律為 `{"error":{"code":"<snake_case>","message":"<人讀訊息>"}}`，`Content-Type: application/json`；`message` 是每個代碼固定的訊息，不含 token、請求內容或機密。所有 JSON 回應加 `Cache-Control: no-store`。
 - **錯誤代碼**（唯一清單在 `internal/api/errors.go`，發布後不改名）：
 

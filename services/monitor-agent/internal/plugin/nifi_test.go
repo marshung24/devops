@@ -277,3 +277,14 @@ func TestValidateNiFi(t *testing.T) {
 		t.Errorf("未知能力：%v", errs)
 	}
 }
+
+// TestNiFiReadCapped：剛好上限可讀，超過上限回 body_too_large
+func TestNiFiReadCapped(t *testing.T) {
+	if b, err := readCapped(strings.NewReader("abcd"), 4); err != nil || string(b) != "abcd" {
+		t.Fatalf("at limit: %q %v", b, err)
+	}
+	_, err := readCapped(strings.NewReader("abcde"), 4)
+	if ne, ok := err.(*nifiError); !ok || ne.reason != ReasonBodyTooLarge {
+		t.Fatalf("over limit: %v", err)
+	}
+}

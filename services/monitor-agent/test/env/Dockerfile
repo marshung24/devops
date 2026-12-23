@@ -10,8 +10,8 @@ RUN groupadd -g 1000 monitor-agent \
  && useradd -u 1000 -g 1000 -M -d /nonexistent -s /usr/sbin/nologin monitor-agent \
  && groupadd -g 2000 tester && useradd -u 2000 -g 2000 -m -s /bin/bash tester
 # 目錄依 README〈安裝佈局〉；鎖目錄在容器內預先建立（無 systemd RuntimeDirectory）
-RUN install -d -m 0755 /etc/monitor-agent /etc/monitor-agent/tls \
- && install -d -o monitor-agent -g monitor-agent -m 0700 /etc/monitor-agent/secrets /var/lib/monitor-agent \
+RUN install -d -m 0755 /etc/monitor-agent /etc/monitor-agent/tls /etc/monitor-agent/secrets \
+ && install -d -o monitor-agent -g monitor-agent -m 0700 /var/lib/monitor-agent \
  && install -d -o monitor-agent -g monitor-agent -m 0755 /run/monitor-agent /var/log/monitor-agent
 COPY dist/linux-amd64/monitor-agent dist/linux-amd64/monitor-agent-pull /usr/local/bin/
 COPY test/scripts/ /opt/ma-test/scripts/

@@ -32,7 +32,7 @@ Linux `aarch64` 與 macOS `arm64` 只驗過建置與不依賴平台的單元測�
 | 鎖目錄（收集器帳號擁有） | `/run/monitor-agent/`，由 unit 的 `RuntimeDirectory=` 每次啟動建立 | `/usr/local/var/run/monitor-agent/`，安裝時建立，0700 |
 | 收集器帳號 | `monitor-agent`（系統帳號，shell 為 nologin） | `_monitoragent`（UID 小於 500，shell 為 `/usr/bin/false`） |
 | 服務檔（範本在 `deploy/`） | `/etc/systemd/system/monitor-agent.service` | `/Library/LaunchDaemons/monitor-agent.plist` |
-| log | journald（`journalctl -u monitor-agent`） | `/usr/local/var/log/monitor-agent/monitor-agent.log` |
+| log | journald（`journalctl -u monitor-agent`） | `/usr/local/var/log/monitor-agent/monitor-agent.log`（滿 10 MiB 輪替為 `.1`）；啟動前錯誤與 panic 在同目錄 `stderr.log` |
 | reload | `sudo systemctl reload monitor-agent` | `sudo launchctl kill HUP system/monitor-agent` |
 
 服務範本讓收集器開機自動啟動，異常或被強制結束後自動重啟（Linux 間隔 5 秒，macOS 由 launchd 決定）；Linux 停止時限 20 秒，長於收集器的停止時限。重開機後的實際啟動未經實機驗證，首次部署時另約時段確認。
@@ -49,8 +49,8 @@ Linux `aarch64` 與 macOS `arm64` 只驗過建置與不依賴平台的單元測�
 
    ```sh
    sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin monitor-agent
-   sudo install -d -m 0755 /etc/monitor-agent /etc/monitor-agent/tls
-   sudo install -d -o monitor-agent -g monitor-agent -m 0700 /etc/monitor-agent/secrets /var/lib/monitor-agent
+   sudo install -d -m 0755 /etc/monitor-agent /etc/monitor-agent/tls /etc/monitor-agent/secrets
+   sudo install -d -o monitor-agent -g monitor-agent -m 0700 /var/lib/monitor-agent
    ```
 
    macOS：先挑一個使用者與群組都未用、小於 500 的 ID。
@@ -65,13 +65,13 @@ Linux `aarch64` 與 macOS `arm64` 只驗過建置與不依賴平台的單元測�
    sudo dscl . -create /Users/_monitoragent UserShell /usr/bin/false
    sudo dscl . -create /Users/_monitoragent NFSHomeDirectory /var/empty
    sudo dscl . -create /Users/_monitoragent Password '*'
-   sudo install -d -m 0755 /usr/local/bin /usr/local/etc/monitor-agent /usr/local/etc/monitor-agent/tls
-   sudo install -d -o _monitoragent -g _monitoragent -m 0700 /usr/local/etc/monitor-agent/secrets \
-     /usr/local/var/monitor-agent /usr/local/var/run/monitor-agent
+   sudo install -d -m 0755 /usr/local/bin /usr/local/etc/monitor-agent /usr/local/etc/monitor-agent/tls \
+     /usr/local/etc/monitor-agent/secrets
+   sudo install -d -o _monitoragent -g _monitoragent -m 0700 /usr/local/var/monitor-agent /usr/local/var/run/monitor-agent
    sudo install -d -o _monitoragent -g _monitoragent -m 0755 /usr/local/var/log/monitor-agent
    ```
 
-   `agent.state_dir` 改到別處時，該目錄同樣以收集器帳號擁有、0700 建立。
+   `agent.state_dir` 改到別處時，該目錄同樣以收集器帳號擁有、0700 建立。`secrets/` 目錄由 root 擁有，收集器帳號只擁有其中的檔案：帳號失陷時無法在目錄內放 symlink，誘使 root 執行的換證工具寫到別處。
 3. 依 `uname -m` 複製執行檔：
 
    ```sh
@@ -107,11 +107,11 @@ Linux `aarch64` 與 macOS `arm64` 只驗過建置與不依賴平台的單元測�
 **命令列**
 
 ```text
-monitor-agent run      --config <path> [--log-level debug|info|warn|error]
+monitor-agent run      --config <path> [--log-level debug|info|warn|error] [--log-file <path>]
 monitor-agent version
 ```
 
-- `run`：前景常駐，由服務管理員管理；`--config` 必填，無預設路徑；`--log-level` 預設 `info`。stdout 不輸出，log 走 stderr。`SIGHUP` reload（失敗續用舊版，原因見健康 API 的 `config.last_reload`），`SIGTERM`、`SIGINT` 優雅停止（最多約 10 秒）。
+- `run`：前景常駐，由服務管理員管理；`--config` 必填，無預設路徑；`--log-level` 預設 `info`。stdout 不輸出；log 走 stderr，給 `--log-file` 時改寫到該檔（檔案超過 10 MiB 改名為 `.1` 再開新檔，所在目錄須收集器帳號可寫）。`SIGHUP` reload（失敗續用舊版，原因見健康 API 的 `config.last_reload`），`SIGTERM`、`SIGINT` 優雅停止（最多約 10 秒）。
 - `version`：stdout 印一行 `monitor-agent <version> commit=<commit> <Go 版本> <os>/<arch>`。
 - 除 `version` 外拒絕以 root 執行（stderr 印 `refuse to run as root`）；手動操作方式見上方安裝的「手動操作」。
 - exit code：0 正常停止；1 拒絕 root、啟動失敗（設定錯誤、鎖被占用、暫存或 API 監聽失敗，原因見 log）或 API 運行期失敗；2 用法錯誤。
@@ -328,7 +328,7 @@ params = { url = "https://app.lan.example.com/health", keyword = "UP", json_fiel
 | `nifi.repo_usage.total_bytes`<br>Repository 總容量 | `repository` 所在儲存空間的總容量；叢集時為 NiFi 合併後的值，合併方式未驗證<br>`number`、`gauge`、`bytes`、`instant` | — | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `totalSpaceBytes` | ✔ `GET /nifi-api/system-diagnostics` 的 `aggregateSnapshot.<repo>RepositoryStorageUsage` 之 `totalSpaceBytes` | 值落在呼叫前後兩次 system-diagnostics 讀值之間（含端點） |
 
 - `base_url` 填到 NiFi 根（如 `https://lan.example.com:8443`），不含 `/nifi-api`，模組自行附加。有 `username` 時 token 依 `base_url`＋`username` 共用並常駐，遇 401 只重登一次，仍失敗記 `nifi_http_status: 401`；登入非 2xx 記 `nifi_auth_failed`。
-- 每輪一次 GET；某欄在回應中不存在或不是數字時只該欄記 `field_missing`，連線、登入、狀態碼、非 JSON 與 repository 選取失敗則整筆失敗。
+- 每輪一次 GET；某欄在回應中不存在或不是數字時只該欄記 `field_missing`，連線、登入、狀態碼、非 JSON 與 repository 選取失敗則整筆失敗。回應本文超過 8 MiB（登入回應超過 64 KiB）記 `body_too_large`，同樣整筆失敗。
 - `flowfile` repository 只有一份，忽略 `identifier`；`content`、`provenance` 依 `identifier` 選取，未給時須恰一份，多份記 `repository_ambiguous`，無相符記 `repository_not_found`。
 
 ### `os` 模組

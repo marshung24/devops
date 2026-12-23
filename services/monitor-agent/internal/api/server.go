@@ -75,6 +75,7 @@ func New(cfg config.Collector, st Store, health HealthFunc, logger *slog.Logger)
 	if logger == nil {
 		logger = slog.Default()
 	}
+	logger = slog.New(newLimitHandler(logger.Handler(), time.Now))
 	s := &Server{
 		listen:   cfg.Listen,
 		allow:    cfg.AllowCIDRs,

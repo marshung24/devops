@@ -83,10 +83,18 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, code string) {
 		if a, ok := peerAddr(r); ok {
 			ip = a.String()
 		}
-		s.log.Warn("api: request rejected", "ip", ip, "method", r.Method, "path", r.URL.Path,
+		s.log.Warn("api: request rejected", "ip", ip, "method", clip(r.Method), "path", clip(r.URL.Path),
 			"status", info.status, "code", code)
 	}
 	writeJSON(w, info.status, ErrorEnvelope{ErrorDetail{code, info.message}})
+}
+
+// clip 把未認證來源可控的字串截到 logFieldMax bytes，限住單筆 log 長度
+func clip(s string) string {
+	if len(s) > logFieldMax {
+		return s[:logFieldMax]
+	}
+	return s
 }
 
 // storeFailure 把暫存錯誤映射成 API 代碼後回應：ACK 拒絕類照映，讀寫失敗、損毀與逾期為 503，其餘為 500

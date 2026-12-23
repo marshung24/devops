@@ -65,3 +65,13 @@ func TestIF01LogLevel(t *testing.T) {
 		}
 	}
 }
+
+// --log-file 預設空字串（走 stderr），給值時帶入
+func TestLogFileFlag(t *testing.T) {
+	if cmd, _ := parseArgs([]string{"run", "--config", "a.toml"}); cmd.logFile != "" {
+		t.Fatalf("default: %q", cmd.logFile)
+	}
+	if cmd, err := parseArgs([]string{"run", "--config", "a.toml", "--log-file", "/x/agent.log"}); err != nil || cmd.logFile != "/x/agent.log" {
+		t.Fatalf("set: %+v %v", cmd, err)
+	}
+}
