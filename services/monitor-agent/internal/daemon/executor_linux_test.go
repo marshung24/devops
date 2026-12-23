@@ -32,7 +32,7 @@ func TestExecute_Script(t *testing.T) {
 				t.Fatalf("records = %+v, released = %d", rs, rel)
 			}
 			if c.status == store.StatusSuccess {
-				if rs[0].Value == nil || len(*rs[0].Value) != scriptStdoutMax {
+				if v, ok := valueOf(rs[0].Values); !ok || len(v) != scriptStdoutMax {
 					t.Fatalf("value missing or wrong size")
 				}
 				return

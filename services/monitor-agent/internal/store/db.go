@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -29,8 +30,11 @@ var connPragmas = []string{
 	"journal_size_limit(8388608)",
 }
 
-// schemaV1 建立 schema v1；結果的條件式規則以 CHECK 落實，寫錯的結果進不了檔。
-const schemaV1 = `
+// baseSchema 是新檔建立時的 schema 版本；更舊的檔不遷移，Open 回 schema_too_old。
+const baseSchema = 2
+
+// schemaV2 建立 schema v2；結果的條件式規則以 CHECK 落實，寫錯的結果進不了檔。values 為逐欄值的 JSON 原文，暫存不解析。
+const schemaV2 = `
 CREATE TABLE stream (
   id            INTEGER PRIMARY KEY CHECK (id = 1),
   stream_epoch  TEXT    NOT NULL,
@@ -52,12 +56,12 @@ CREATE TABLE results (
   slot_at INTEGER NOT NULL, observed_at INTEGER NOT NULL,
   status TEXT NOT NULL, skip_reason TEXT,
   duration_ms INTEGER CHECK (duration_ms >= 0),
-  value TEXT, error_summary TEXT,
+  "values" TEXT, error_summary TEXT,
   FOREIGN KEY (def_version, item_id) REFERENCES definitions (def_version, item_id),
   CHECK ((status = 'skipped') = (skip_reason IS NOT NULL)),
   CHECK ((status = 'skipped') = (duration_ms IS NULL)),
-  CHECK ((status = 'success') = (value IS NOT NULL)),
-  CHECK (error_summary IS NULL OR status NOT IN ('success', 'skipped'))
+  CHECK ((status IN ('success', 'partial')) = ("values" IS NOT NULL)),
+  CHECK (error_summary IS NULL OR status NOT IN ('success', 'partial', 'skipped'))
 );
 CREATE INDEX results_def ON results (def_version, item_id);
 `
@@ -85,7 +89,7 @@ type DB struct {
 // Open 開啟 state_dir/store.db；不存在就建新檔與新世代，存在就沿用檔內世代。
 // 開啟後以空的生效集合做一次上限檢查並建立用量計數，所以調低 max_bytes 後重啟也收得回來。
 // 錯誤為 *Error：無法建立或開啟為 store_unavailable，非資料庫、損毀或無 stream 列為 store_corrupt，
-// 版本過新為 schema_too_new，遷移失敗為 migration_failed，丟光結果仍超過 max_bytes 為 capacity_exceeded。
+// 版本過新為 schema_too_new，早於起始版為 schema_too_old，遷移失敗為 migration_failed，丟光結果仍超過 max_bytes 為 capacity_exceeded。
 func Open(cfg Config) (*DB, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -123,7 +127,7 @@ func Open(cfg Config) (*DB, error) {
 		return nil, sqlError(err)
 	}
 
-	// 新檔先建成 v1，再與既有檔一樣經版本檢查與遷移升到 CurrentSchema
+	// 新檔先建成起始版，再與既有檔一樣經版本檢查與遷移升到 CurrentSchema
 	if fresh {
 		if err := d.create(); err != nil {
 			sqldb.Close()
@@ -178,7 +182,7 @@ func dsn(path string) string {
 	return path + "?" + q.Encode()
 }
 
-// create 在一個交易內建 schema v1、插入 stream 列並設 user_version＝1，產生新世代。
+// create 在一個交易內建起始版 schema、插入 stream 列並設 user_version，產生新世代。
 func (d *DB) create() error {
 	epoch, err := newEpoch()
 	if err != nil {
@@ -189,7 +193,7 @@ func (d *DB) create() error {
 		return sqlError(err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(schemaV1); err != nil {
+	if _, err := tx.Exec(schemaV2); err != nil {
 		return sqlError(err)
 	}
 	_, err = tx.Exec(`INSERT INTO stream (id, stream_epoch, next_seq, acked_upto, dropped_total, created_at)
@@ -197,7 +201,7 @@ func (d *DB) create() error {
 	if err != nil {
 		return sqlError(err)
 	}
-	if _, err := tx.Exec(`PRAGMA user_version = 1`); err != nil {
+	if _, err := tx.Exec(`PRAGMA user_version = ` + strconv.Itoa(baseSchema)); err != nil {
 		return sqlError(err)
 	}
 	if err := tx.Commit(); err != nil {

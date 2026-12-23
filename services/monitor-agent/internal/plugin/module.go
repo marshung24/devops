@@ -29,21 +29,48 @@ const (
 // summaryMax 是 summary 的位元組上限
 const summaryMax = 1024
 
-// Outcome 是一次 Collect 的結果；只有 KindValue 帶 Value，其餘種類必帶 Summary。
+// Outcome 是一次 Collect 的結果（D03-IF03），二擇一：
+//   - 整次失敗：Fields 為 nil，Kind 為 KindError、KindUnsupported 或 KindNoBaseline，帶 Summary。
+//   - 逐欄結果：Fields 涵蓋該能力的全部欄位，不缺欄、不多欄；Kind、Summary 為空。
+type Outcome struct {
+	Kind    Kind
+	Summary string
+	Fields  map[string]FieldResult
+}
+
+// FieldResult 是逐欄結果中的一欄；只有 KindValue 帶 Value，其餘種類帶 Summary、不帶 0 或預設值。
 //   - Value：字串字面，Daemon 層原樣寫入；bool 為 true/false，number 為十進位字面，text、json 為原文。
 //   - Summary：`<reason>: <人讀訊息>`，≤ 1,024 bytes，不得含參數值中的機密。
-type Outcome struct {
+type FieldResult struct {
 	Kind    Kind
 	Value   string
 	Summary string
 }
 
-// Value 建立取得值的結果。
-func Value(v string) Outcome { return Outcome{Kind: KindValue, Value: v} }
+// SingleField 是單值能力唯一欄位的名稱
+const SingleField = "value"
 
-// Fail 建立非值結果，summary 組成 `<reason>: <msg>` 並在 UTF-8 邊界截到上限內。
+// Value 建立單值能力的結果：唯一欄位 value 取得值。
+func Value(v string) Outcome { return Fields(map[string]FieldResult{SingleField: FieldValue(v)}) }
+
+// Fields 建立逐欄結果。
+func Fields(m map[string]FieldResult) Outcome { return Outcome{Fields: m} }
+
+// FieldValue 建立取得值的一欄。
+func FieldValue(v string) FieldResult { return FieldResult{Kind: KindValue, Value: v} }
+
+// FieldFail 建立未取得值的一欄，summary 組成 `<reason>: <msg>` 並截到上限內。
+func FieldFail(kind Kind, reason, msg string) FieldResult {
+	return FieldResult{Kind: kind, Summary: ClipSummary(reason + ": " + msg)}
+}
+
+// Fail 建立整次失敗的結果，summary 組成 `<reason>: <msg>` 並截到上限內。
 func Fail(kind Kind, reason, msg string) Outcome {
-	s := reason + ": " + msg
+	return Outcome{Kind: kind, Summary: ClipSummary(reason + ": " + msg)}
+}
+
+// ClipSummary 在 UTF-8 邊界把摘要截到 1,024 bytes 內
+func ClipSummary(s string) string {
 	if len(s) > summaryMax {
 		cut := summaryMax
 		for cut > 0 && !utf8.RuneStart(s[cut]) {
@@ -51,12 +78,7 @@ func Fail(kind Kind, reason, msg string) Outcome {
 		}
 		s = s[:cut]
 	}
-	return Outcome{Kind: kind, Summary: s}
-}
-
-// Declared 是項目宣告的語意欄，只在能力目錄該欄為 item 時由 Daemon 層帶入。
-type Declared struct {
-	ValueType, Kind, Unit, Window string
+	return s
 }
 
 // Request 是一次模組呼叫的輸入。
@@ -69,7 +91,6 @@ type Request struct {
 	Module     string
 	Capability string
 	Params     map[string]any
-	Declared   *Declared
 }
 
 // ParamError 是 Validate 的逐項錯誤；Reason 只說違反哪條限制，不回顯參數值。

@@ -31,6 +31,7 @@ func TestHealthSerializesSnapshot(t *testing.T) {
 	at := func(sec int) Time { return Time(time.Date(2026, 1, 2, 11, 4, sec, 7_000_000, taipei)) }
 	ptr := func(t Time) *Time { return &t }
 	str := func(v string) *string { return &v }
+	ptrInt := func(v int64) *int64 { return &v }
 	no := false
 	oldest := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
 	s.health = func() Health {
@@ -38,9 +39,9 @@ func TestHealthSerializesSnapshot(t *testing.T) {
 			AgentID: "agent-01", StartedAt: at(0), GeneratedAt: at(5),
 			Build:     BuildInfo{"1.0.0", "abc123", "go1.24", "linux/amd64"},
 			Config:    ConfigHealth{"v-1", at(1), &ReloadInfo{at(2), "failed", []ReloadError{{"secret_unreadable", "m", nil}, {"x", "y", str("a")}}}},
-			Scheduler: SchedulerHealth{4, 1},
+			Scheduler: SchedulerHealth{4, 1, 2, ptrInt(1500)},
 			Items: []ItemHealth{
-				{ItemID: "a", Module: "script", LastRunAt: ptr(at(3)), LastStatus: str("timeout"), Freshness: "stale", Running: true},
+				{ItemID: "a", Module: "script", LastRunAt: ptr(at(3)), LastStatus: str("timeout"), Freshness: "stale", Running: true, Queued: true},
 				{ItemID: "b", Module: "os", Freshness: "pending"},
 			},
 			Modules: []ModuleHealth{{"script", 3, 2, 1, 900, 300}},
@@ -62,9 +63,9 @@ func TestHealthSerializesSnapshot(t *testing.T) {
 		`"build":{"version":"1.0.0","commit":"abc123","go_version":"go1.24","platform":"linux/amd64"},` +
 		`"config":{"active_version":"v-1","active_since":"2026-01-02T03:04:01.007Z","last_reload":{"at":"2026-01-02T03:04:02.007Z","result":"failed",` +
 		`"errors":[{"code":"secret_unreadable","message":"m","item_id":null},{"code":"x","message":"y","item_id":"a"}]}},` +
-		`"scheduler":{"max_concurrency":4,"running":1},` +
-		`"items":[{"item_id":"a","module":"script","last_run_at":"2026-01-02T03:04:03.007Z","last_status":"timeout","last_success_at":null,"freshness":"stale","running":true},` +
-		`{"item_id":"b","module":"os","last_run_at":null,"last_status":null,"last_success_at":null,"freshness":"pending","running":false}],` +
+		`"scheduler":{"max_concurrency":4,"running":1,"queued":2,"oldest_queued_ms":1500},` +
+		`"items":[{"item_id":"a","module":"script","last_run_at":"2026-01-02T03:04:03.007Z","last_status":"timeout","last_success_at":null,"freshness":"stale","running":true,"queued":true},` +
+		`{"item_id":"b","module":"os","last_run_at":null,"last_status":null,"last_success_at":null,"freshness":"pending","running":false,"queued":false}],` +
 		`"modules":[{"module":"script","runs_total":3,"errors_total":2,"timeouts_total":1,"duration_ms_sum":900,"duration_ms_last":300}],` +
 		`"storage":{"usage":{"records":2,"used_bytes":10,"max_bytes":100,"max_age_seconds":60,"oldest_observed_at":"2026-01-02T03:00:00.000Z",` +
 		`"pending_gap_count":0,"dropped_total":0,"write_failures":0,"last_write_ok":false,"last_error":"disk_full","stream_epoch":"e"},` +

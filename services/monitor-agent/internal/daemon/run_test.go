@@ -243,9 +243,9 @@ func TestTC29ReloadCapacityKeepsOld(t *testing.T) {
 	ctx := context.Background()
 	for i := range 50 {
 		at := t0.Add(-time.Duration(50-i) * time.Minute).Truncate(time.Minute)
-		v, d := "1", int64(1)
+		v, d := "{}", int64(1)
 		if _, err := st.Append(ctx, store.Result{ItemID: "a", DefVersion: "v1", SlotAt: at, ObservedAt: at,
-			Status: store.StatusSuccess, Value: &v, DurationMS: &d}); err != nil {
+			Status: store.StatusSuccess, Values: &v, DurationMS: &d}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -363,8 +363,8 @@ env = { DB_PASS = { secret_file = "db-pass" } }
 	}
 	want := []string{sha("S1"), sha("S2")}
 	for i, r := range b.Records {
-		if r.Status != store.StatusSuccess || r.Value == nil || *r.Value != want[i] || r.DefVersion != ver0 {
-			t.Fatalf("record %d = %s %v %s, want value %s def_version %s", i, r.Status, r.Value, r.DefVersion, want[i], ver0)
+		if v, _ := valueOf(r.Values); r.Status != store.StatusSuccess || v != want[i] || r.DefVersion != ver0 {
+			t.Fatalf("record %d = %s %v %s, want value %s def_version %s", i, r.Status, r.Values, r.DefVersion, want[i], ver0)
 		}
 	}
 	if n := st.saves.Load(); n != 1 {

@@ -16,6 +16,11 @@ import (
 	"monitor-agent/internal/store"
 )
 
+// judgeOne 以單欄 value 的欄位表判定模組結果
+func judgeOne(mr ModuleResult) store.Result {
+	return judgeModule(mr, map[string]bool{plugin.SingleField: true})
+}
+
 // appendStore 記下每次 Append 的結果；errs 依序作為各次回傳的錯誤，用完後回 nil
 type appendStore struct {
 	mu      sync.Mutex
@@ -66,15 +71,17 @@ func TestTC40_JudgeTable(t *testing.T) {
 		{"exit 0 literal ok", sc("number", ScriptResult{Stdout: []byte("42\n"), Stderr: "warn"}), store.StatusSuccess, nil},
 		{"exit 0 literal bad", sc("number", ScriptResult{Stdout: []byte("abc"), Stderr: "x"}),
 			store.StatusTypeMismatch, []string{"x"}},
-		{"module timeout", judgeModule(ModuleResult{TimedOut: true}), store.StatusTimeout, []string{noteModuleTimeout}},
-		{"module value", judgeModule(ModuleResult{Outcome: plugin.Value("7")}), store.StatusSuccess, nil},
-		{"module unsupported", judgeModule(ModuleResult{Outcome: plugin.Fail(plugin.KindUnsupported, "r", "u")}),
+		{"module timeout", judgeOne(ModuleResult{TimedOut: true}), store.StatusTimeout, []string{noteModuleTimeout}},
+		{"module value", judgeOne(ModuleResult{Outcome: plugin.Value("7")}), store.StatusSuccess, nil},
+		{"module unsupported", judgeOne(ModuleResult{Outcome: plugin.Fail(plugin.KindUnsupported, "r", "u")}),
 			store.StatusUnsupported, []string{"r: u"}},
-		{"module no_baseline", judgeModule(ModuleResult{Outcome: plugin.Fail(plugin.KindNoBaseline, "r", "n")}),
+		{"module no_baseline", judgeOne(ModuleResult{Outcome: plugin.Fail(plugin.KindNoBaseline, "r", "n")}),
 			store.StatusNoBaseline, []string{"r: n"}},
-		{"module type_mismatch", judgeModule(ModuleResult{Outcome: plugin.Fail(plugin.KindTypeMismatch, "r", "t")}),
-			store.StatusTypeMismatch, []string{"r: t"}},
-		{"module error", judgeModule(ModuleResult{Outcome: plugin.Fail(plugin.KindError, "r", "e")}),
+		{"module whole type_mismatch", judgeOne(ModuleResult{Outcome: plugin.Fail(plugin.KindTypeMismatch, "r", "t")}),
+			store.StatusModuleError, []string{"r: t"}},
+		{"module field type_mismatch", judgeOne(ModuleResult{Outcome: plugin.Fields(map[string]plugin.FieldResult{
+			"value": plugin.FieldFail(plugin.KindTypeMismatch, "r", "t")})}), store.StatusTypeMismatch, []string{"r: t"}},
+		{"module error", judgeOne(ModuleResult{Outcome: plugin.Fail(plugin.KindError, "r", "e")}),
 			store.StatusModuleError, []string{"r: e"}},
 	}
 	for _, r := range rows {
@@ -82,8 +89,8 @@ func TestTC40_JudgeTable(t *testing.T) {
 			if r.res.Status != r.status {
 				t.Fatalf("status = %q, want %q", r.res.Status, r.status)
 			}
-			if (r.status == store.StatusSuccess) != (r.res.Value != nil) {
-				t.Fatalf("value = %v for %s", r.res.Value, r.status)
+			if (r.status == store.StatusSuccess) != (r.res.Values != nil) {
+				t.Fatalf("values = %v for %s", r.res.Values, r.status)
 			}
 			if r.status == store.StatusSuccess {
 				if r.res.ErrorSummary != nil {
@@ -106,13 +113,13 @@ func TestTC40_JudgeTable(t *testing.T) {
 	}
 
 	// 值原樣寫入：script 取字面、模組取 Outcome 的值；耗時無條件捨去到毫秒
-	if v := rows[6].res.Value; *v != "42" {
-		t.Errorf("script value = %q", *v)
+	if v := *rows[6].res.Values; v != `{"value":{"status":"success","value":"42"}}` {
+		t.Errorf("script values = %s", v)
 	}
-	if v := rows[9].res.Value; *v != "7" {
-		t.Errorf("module value = %q", *v)
+	if v, _ := valueOf(rows[9].res.Values); v != "7" {
+		t.Errorf("module value = %q", v)
 	}
-	if d := judgeModule(ModuleResult{Elapsed: 1999 * time.Microsecond, Outcome: plugin.Value("1")}).DurationMS; *d != 1 {
+	if d := judgeOne(ModuleResult{Elapsed: 1999 * time.Microsecond, Outcome: plugin.Value("1")}).DurationMS; *d != 1 {
 		t.Errorf("duration_ms = %d, want 1", *d)
 	}
 }
@@ -173,7 +180,7 @@ func TestTC38_TimeoutWritten(t *testing.T) {
 	r := out.snapshot()[0]
 	slot := t0.Add(30 * time.Second)
 	if r.Status != store.StatusTimeout || r.ItemID != "a" || r.DefVersion != "v1" || !r.SlotAt.Equal(slot) ||
-		!r.ObservedAt.Equal(slot) || r.Value != nil || *r.DurationMS < 1000 {
+		!r.ObservedAt.Equal(slot) || r.Values != nil || *r.DurationMS < 1000 {
 		t.Fatalf("timeout record = %+v", r)
 	}
 	if r.ErrorSummary == nil || !strings.Contains(*r.ErrorSummary, noteModuleTimeout) {
@@ -231,7 +238,7 @@ func TestERR02_WriteFailureLoggedOnTransition(t *testing.T) {
 	r := &Round{Item: snapOf("v1", "a", 1).Items[0], DefVersion: "v1", SlotAt: t0}
 
 	for range 6 {
-		ex.Skip(context.Background(), r, store.SkipConcurrencyFull, clk.Now())
+		ex.Skip(context.Background(), r, store.SkipQueueExpired, clk.Now())
 	}
 	if n := len(out.snapshot()); n != 6 {
 		t.Fatalf("appends = %d, want 6 (no retry)", n)
@@ -243,4 +250,75 @@ func TestERR02_WriteFailureLoggedOnTransition(t *testing.T) {
 	if c := strings.Count(got, "store write recovered"); c != 1 {
 		t.Fatalf("recovered logs = %d:\n%s", c, got)
 	}
+}
+
+// 逐欄結果判定：部分成功、全欄未成功、欄位不符與 values 上限
+func TestJudgeModuleFields(t *testing.T) {
+	two := map[string]bool{"a": true, "b": true}
+	ok, fail := plugin.FieldValue, plugin.FieldFail
+	of := func(m map[string]plugin.FieldResult) ModuleResult { return ModuleResult{Outcome: plugin.Fields(m)} }
+	type row struct {
+		name, status, summary, values string
+		mr                            ModuleResult
+	}
+	rows := []row{
+		{"all value", store.StatusSuccess, "", `{"a":{"status":"success","value":"1"},"b":{"status":"success","value":"2"}}`,
+			of(map[string]plugin.FieldResult{"a": ok("1"), "b": ok("2")})},
+		{"partial", store.StatusPartial, "", `{"a":{"status":"success","value":"1"},"b":{"status":"unsupported","summary":"unsupported: x"}}`,
+			of(map[string]plugin.FieldResult{"a": ok("1"), "b": fail(plugin.KindUnsupported, "unsupported", "x")})},
+		{"all same kind", store.StatusUnsupported, "u: b\nu: a", "",
+			of(map[string]plugin.FieldResult{"b": fail(plugin.KindUnsupported, "u", "a"), "a": fail(plugin.KindUnsupported, "u", "b")})},
+		{"all error", store.StatusModuleError, "e: 1\ne: 2", "",
+			of(map[string]plugin.FieldResult{"a": fail(plugin.KindError, "e", "1"), "b": fail(plugin.KindError, "e", "2")})},
+		{"mixed kinds", store.StatusModuleError, "n: 1\nu: 2", "",
+			of(map[string]plugin.FieldResult{"a": fail(plugin.KindNoBaseline, "n", "1"), "b": fail(plugin.KindUnsupported, "u", "2")})},
+		{"all failed summary clipped", store.StatusModuleError, strings.Repeat("e", 600) + "\n" + strings.Repeat("e", 423), "",
+			of(map[string]plugin.FieldResult{"a": {Kind: plugin.KindError, Summary: strings.Repeat("e", 600)},
+				"b": {Kind: plugin.KindError, Summary: strings.Repeat("e", 600)}})},
+		{"missing field", store.StatusModuleError, summaryFieldsMismatch, "", of(map[string]plugin.FieldResult{"a": ok("1")})},
+		{"extra field", store.StatusModuleError, summaryFieldsMismatch, "",
+			of(map[string]plugin.FieldResult{"a": ok("1"), "b": ok("2"), "c": ok("3")})},
+		{"value on failed field", store.StatusModuleError, summaryFieldsMismatch, "",
+			of(map[string]plugin.FieldResult{"a": ok("1"), "b": {Kind: plugin.KindUnsupported, Value: "0", Summary: "u: x"}})},
+		{"unknown kind", store.StatusModuleError, summaryFieldsMismatch, "",
+			of(map[string]plugin.FieldResult{"a": ok("1"), "b": {Kind: "bogus"}})},
+		{"values too large", store.StatusModuleError, summaryValuesTooLarge, "",
+			of(map[string]plugin.FieldResult{"a": ok(strings.Repeat("x", 64<<10)), "b": ok("2")})},
+	}
+	for _, r := range rows {
+		res := judgeModule(r.mr, two)
+		gotSum, gotVals := "", ""
+		if res.ErrorSummary != nil {
+			gotSum = *res.ErrorSummary
+		}
+		if res.Values != nil {
+			gotVals = *res.Values
+		}
+		if res.Status != r.status || gotSum != r.summary || gotVals != r.values {
+			t.Errorf("%s: status %s summary %q values %s", r.name, res.Status, gotSum, gotVals)
+		}
+	}
+}
+
+// T03-TC09：欄位最多的能力在最壞情況（一欄有值、其餘欄帶 1,024 bytes 摘要）判定為 partial，values 在 64 KiB 內
+func TestTC09_WidestCapabilityWithinValuesMax(t *testing.T) {
+	var widest plugin.CatalogEntry
+	for _, c := range plugin.Catalog() {
+		if len(c.Fields) > len(widest.Fields) {
+			widest = c
+		}
+	}
+	fields, m := map[string]bool{}, map[string]plugin.FieldResult{}
+	for i, f := range widest.Fields {
+		fields[f.Name] = true
+		m[f.Name] = plugin.FieldFail(plugin.KindError, "source_unreadable", strings.Repeat("e", 2048))
+		if i == 0 {
+			m[f.Name] = plugin.FieldValue("18446744073709551615")
+		}
+	}
+	res := judgeModule(ModuleResult{Outcome: plugin.Fields(m)}, fields)
+	if res.Status != store.StatusPartial || res.Values == nil || len(*res.Values) > valuesMax {
+		t.Fatalf("%s: status %s, summary %v", widest.FullName(), res.Status, res.ErrorSummary)
+	}
+	t.Logf("%s：%d 欄，最壞 values %d bytes", widest.FullName(), len(fields), len(*res.Values))
 }

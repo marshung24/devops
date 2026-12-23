@@ -1,15 +1,21 @@
 package daemon
 
-// 結果判定與寫入（D01-FL08、D01-DAT02、D01-ERR02）：把模組或 script 的原始結果判成 D01-IF09 執行狀態，
+// 結果判定與寫入（D03-FL01、D01-DAT02、D01-ERR02）：把模組或 script 的原始結果判成執行狀態與逐欄值，
 // 經暫存 Append 寫入一筆；執行狀態只在本檔判定。寫入失敗不重試，log 只記失敗與恢復的轉換。
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"monitor-agent/internal/config"
 	"monitor-agent/internal/plugin"
 	"monitor-agent/internal/store"
 )
@@ -52,7 +58,7 @@ func (e *RunExecutor) Execute(ctx context.Context, r *Round) {
 	if r.Item.Script != "" {
 		res = judgeScript(r.Item.ValueType, RunScript(ctx, e.clock, r))
 	} else {
-		res = judgeModule(CallModule(ctx, e.clock, e.reg, r))
+		res = judgeModule(CallModule(ctx, e.clock, e.reg, r), fieldNames(r.Item))
 	}
 	if ctx.Err() != nil {
 		return
@@ -125,7 +131,7 @@ func judgeScript(valueType string, sr ScriptResult) store.Result {
 		res.Status = store.StatusNonzeroExit
 	default:
 		if v, ok := scriptLiteral(valueType, sr.Stdout); ok {
-			res.Status, res.Value = store.StatusSuccess, &v
+			res.Status, res.Values = store.StatusSuccess, encodeValues(map[string]fieldValue{"value": successField(v)})
 			return res
 		}
 		res.Status = store.StatusTypeMismatch
@@ -134,30 +140,146 @@ func judgeScript(valueType string, sr ScriptResult) store.Result {
 	return res
 }
 
-// judgeModule 依 D01-FL08 模組列：期限到為 timeout，否則依 Outcome kind 映射；error_summary 取 Outcome 的 summary
-func judgeModule(mr ModuleResult) store.Result {
+// 模組結果判定的固定摘要（D03-FL01）
+const (
+	summaryFieldsMismatch = "module_error: outcome fields mismatch"
+	summaryValuesTooLarge = "module_error: values_too_large"
+)
+
+// valuesMax 是 module 項目 values 序列化後的位元組上限
+const valuesMax = 64 << 10
+
+// fieldStatus 是 Outcome 欄位種類對應的欄位狀態；不在表中的種類違反不變量
+var fieldStatus = map[plugin.Kind]string{
+	plugin.KindValue: store.StatusSuccess, plugin.KindUnsupported: store.StatusUnsupported,
+	plugin.KindNoBaseline: store.StatusNoBaseline, plugin.KindTypeMismatch: store.StatusTypeMismatch, plugin.KindError: "error",
+}
+
+// fieldNames 回傳模組項目依有效定義應有的欄位名；欄位集合與投影共用同一份目錄規則。
+// Config 層已保證能力在目錄內；查無時（自訂註冊的模組）視為單欄 value
+func fieldNames(it config.Item) map[string]bool {
+	fs, ok := plugin.ItemFields(it.Module, it.Capability, it.PluginParams())
+	if !ok {
+		return map[string]bool{plugin.SingleField: true}
+	}
+	names := make(map[string]bool, len(fs))
+	for n := range fs {
+		names[n] = true
+	}
+	return names
+}
+
+// judgeModule 依 D03-FL01：期限到為 timeout；整次失敗依 kind 映射，error_summary 取 Outcome 的 summary；
+// 逐欄結果須恰好涵蓋 fields 且符合不變量，否則記 module_error，再依成功欄數定 success、partial 或全欄未成功規則
+func judgeModule(mr ModuleResult, fields map[string]bool) store.Result {
 	res := store.Result{ObservedAt: mr.ObservedAt, DurationMS: durationMS(mr.Elapsed)}
 	if mr.TimedOut {
 		res.Status, res.ErrorSummary = store.StatusTimeout, joinSummary(noteModuleTimeout, "")
 		return res
 	}
 	o := mr.Outcome
-	switch o.Kind {
-	case plugin.KindValue:
-		v := o.Value
-		res.Status, res.Value = store.StatusSuccess, &v
+	if o.Fields == nil {
+		switch o.Kind {
+		case plugin.KindUnsupported:
+			res.Status = store.StatusUnsupported
+		case plugin.KindNoBaseline:
+			res.Status = store.StatusNoBaseline
+		default: // KindError；type_mismatch 只屬逐欄結果，整次出現與未知種類同樣視為模組錯誤
+			res.Status = store.StatusModuleError
+		}
+		res.ErrorSummary = joinSummary("", o.Summary)
 		return res
-	case plugin.KindUnsupported:
-		res.Status = store.StatusUnsupported
-	case plugin.KindNoBaseline:
-		res.Status = store.StatusNoBaseline
-	case plugin.KindTypeMismatch:
-		res.Status = store.StatusTypeMismatch
-	default: // KindError；未知種類同樣視為模組錯誤
-		res.Status = store.StatusModuleError
 	}
-	res.ErrorSummary = joinSummary("", o.Summary)
+
+	// 逐欄：缺欄、多欄、未知種類、非值欄帶值皆違反不變量
+	values := make(map[string]fieldValue, len(o.Fields))
+	ok := len(o.Fields) == len(fields)
+	for name, f := range o.Fields {
+		st, known := fieldStatus[f.Kind]
+		if !fields[name] || !known || f.Kind != plugin.KindValue && f.Value != "" {
+			ok = false
+			break
+		}
+		if f.Kind == plugin.KindValue {
+			values[name] = successField(f.Value)
+		} else {
+			values[name] = fieldValue{Status: st, Summary: &f.Summary}
+		}
+	}
+	if !ok {
+		res.Status, res.ErrorSummary = store.StatusModuleError, joinSummary("", summaryFieldsMismatch)
+		return res
+	}
+	allFailed(values, &res)
+	if res.Status != "" {
+		return res
+	}
+	enc := encodeValues(values)
+	if len(*enc) > valuesMax {
+		res.Status, res.ErrorSummary = store.StatusModuleError, joinSummary("", summaryValuesTooLarge)
+		return res
+	}
+	res.Status, res.Values = store.StatusPartial, enc
+	if len(values) == countSuccess(values) {
+		res.Status = store.StatusSuccess
+	}
 	return res
+}
+
+// countSuccess 回傳成功欄數
+func countSuccess(values map[string]fieldValue) int {
+	n := 0
+	for _, v := range values {
+		if v.Status == store.StatusSuccess {
+			n++
+		}
+	}
+	return n
+}
+
+// allFailed 套用全欄未成功規則（D03-IF02）：無一欄成功時，種類相同取該種類（error 為 module_error）、不同為 module_error，
+// error_summary 依欄位名順序以換行串接各欄 summary 並截到上限；有成功欄時不動 res
+func allFailed(values map[string]fieldValue, res *store.Result) {
+	if countSuccess(values) > 0 {
+		return
+	}
+	names := slices.Sorted(maps.Keys(values))
+	status := ""
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		v := values[n]
+		switch {
+		case status == "":
+			status = v.Status
+		case status != v.Status:
+			status = store.StatusModuleError
+		}
+		parts = append(parts, *v.Summary)
+	}
+	if status == "error" || status == "" {
+		status = store.StatusModuleError
+	}
+	res.Status = status
+	res.ErrorSummary = joinSummary("", plugin.ClipSummary(strings.Join(parts, "\n")))
+}
+
+// fieldValue 是紀錄 values 中一欄（D03-IF02）：只有 success 帶 value，其餘帶 summary
+type fieldValue struct {
+	Status  string  `json:"status"`
+	Value   *string `json:"value,omitempty"`
+	Summary *string `json:"summary,omitempty"`
+}
+
+func successField(v string) fieldValue { return fieldValue{Status: store.StatusSuccess, Value: &v} }
+
+// encodeValues 把逐欄值序列化成 JSON 物件原文：鍵排序、不轉義 HTML、無換行
+func encodeValues(m map[string]fieldValue) *string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(m) // 只含字串欄位，不會失敗
+	s := string(bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}))
+	return &s
 }
 
 // durationMS 把單調時鐘耗時無條件捨去到毫秒（D01-IF09）

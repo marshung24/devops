@@ -38,10 +38,10 @@ func TestTC14Discovery(t *testing.T) {
 		"os.discover_block_devices": `[{"device":"nvme0n1"},{"device":"sda"},{"device":"vda"}]`,
 	}
 	for full, w := range want {
-		if got := collectVia(r, full, nil); got != Value(w) {
+		if got := collectVia(r, full, nil); !sameOutcome(got, Value(w)) {
 			t.Errorf("%s = %+v\nwant %s", full, got, w)
 		}
-		assertSemantics(t, full, "json", "", "")
+		assertSemantics(t, full, SingleField, "json", "", "")
 	}
 
 	// 3. statx 不支援整項回 unsupported；缺 mountinfo 回 source_unreadable；只剩虛擬對象時為 []
@@ -62,7 +62,7 @@ func TestTC14Discovery(t *testing.T) {
 	os.MkdirAll(filepath.Join(only, "sys/block/loop0"), 0o755)
 	ro := discRegistry(only, statx)
 	for _, full := range []string{"os.discover_interfaces", "os.discover_block_devices"} {
-		if got := collectVia(ro, full, nil); got != Value("[]") {
+		if got := collectVia(ro, full, nil); !sameOutcome(got, Value("[]")) {
 			t.Errorf("只剩虛擬對象 %s = %+v, want []", full, got)
 		}
 	}

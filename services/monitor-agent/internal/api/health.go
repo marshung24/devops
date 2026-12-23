@@ -51,10 +51,13 @@ type ReloadError struct {
 	ItemID  *string `json:"item_id"`
 }
 
-// SchedulerHealth 是並行上限與占用中的名額數（含逾時未返回的模組呼叫）
+// SchedulerHealth 是並行上限、占用中的名額數（含逾時未返回的模組呼叫）與排隊現況；
+// OldestQueuedMS 為隊首已等待的毫秒數（單調時鐘），無排隊時為 nil
 type SchedulerHealth struct {
-	MaxConcurrency int `json:"max_concurrency"`
-	Running        int `json:"running"`
+	MaxConcurrency int    `json:"max_concurrency"`
+	Running        int    `json:"running"`
+	Queued         int    `json:"queued"`
+	OldestQueuedMS *int64 `json:"oldest_queued_ms"`
 }
 
 // ItemHealth 是生效設定中一個項目的執行狀態；Freshness 為 fresh、stale 或 pending
@@ -66,6 +69,7 @@ type ItemHealth struct {
 	LastSuccessAt *Time   `json:"last_success_at"`
 	Freshness     string  `json:"freshness"`
 	Running       bool    `json:"running"`
+	Queued        bool    `json:"queued"` // 是否有輪次在排隊
 }
 
 // ModuleHealth 是一個模組（自訂 script 合為 script）的累計執行統計；平均耗時由讀方相除

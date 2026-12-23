@@ -25,11 +25,12 @@ func (f *fakeSampler) cpu() (cpuSample, error) {
 	f.cpus = f.cpus[1:]
 	return c, nil
 }
-func (f *fakeSampler) memTotal() (uint64, error)             { return 2048, f.err }
-func (f *fakeSampler) memAvailable() (uint64, uint64, error) { return 2048, 512, f.err }
-func (f *fakeSampler) disk(string) (diskStat, error)         { return f.st, f.err }
-func (f *fakeSampler) loadavg() ([3]float64, error)          { return [3]float64{0.5, 1.25, 2}, f.err }
-func (f *fakeSampler) uptime() (float64, error)              { return 12.5, f.err }
+func (f *fakeSampler) memory() (memInfo, error) {
+	return memInfo{Total: 2048, Avail: 512, SwapErr: errLinuxOnly}, f.err
+}
+func (f *fakeSampler) disk(string) (diskStat, error) { return f.st, f.err }
+func (f *fakeSampler) loadavg() ([3]float64, error)  { return [3]float64{0.5, 1.25, 2}, f.err }
+func (f *fakeSampler) uptime() (float64, error)      { return 12.5, f.err }
 func (f *fakeSampler) netDev(string) (netCounters, error) {
 	return netCounters{RxBytes: 1, RxPackets: 2, RxErrors: 3, TxBytes: 4, TxPackets: 5, TxErrors: 6}, f.err
 }
@@ -47,7 +48,7 @@ func TestTC48CPUUsage(t *testing.T) {
 	// 1. width 32：user 從 2^32−10 繞回到 90，idle 增加 300 → 100 / 400
 	prev := cpuSample{Ticks: []uint64{1<<32 - 10, 0, 0, 1000}, Idle: 3, IOWait: -1, Width: 32}
 	cur := cpuSample{Ticks: []uint64{90, 0, 0, 1300}, Idle: 3, IOWait: -1, Width: 32}
-	if got := cpuUsage(prev, cur); got != Value("25") {
+	if got := cpuUsage(prev, cur); !sameOutcome(got, Value("25")) {
 		t.Errorf("繞回 = %+v, want value 25", got)
 	}
 
@@ -64,7 +65,7 @@ func TestTC48CPUUsage(t *testing.T) {
 	}
 
 	// iowait 與 idle 一起扣除：busy 100、idle 200、iowait 100 → 25
-	if got := cpuUsage(lin(0, 0, 0, 0, 0, 0, 0, 0), lin(100, 0, 0, 200, 100, 0, 0, 0)); got != Value("25") {
+	if got := cpuUsage(lin(0, 0, 0, 0, 0, 0, 0, 0), lin(100, 0, 0, 200, 100, 0, 0, 0)); !sameOutcome(got, Value("25")) {
 		t.Errorf("iowait = %+v, want value 25", got)
 	}
 }
@@ -79,7 +80,7 @@ func TestOSCPUUsageBaseline(t *testing.T) {
 	if got := osCollect(s, b, "cpu_usage", nil); got.Kind != KindNoBaseline {
 		t.Fatalf("首次 = %+v, want no_baseline", got)
 	}
-	if got := osCollect(s, b, "cpu_usage", nil); got != Value("30") {
+	if got := osCollect(s, b, "cpu_usage", nil); !sameOutcome(got, Value("30")) {
 		t.Fatalf("第二次 = %+v, want value 30", got)
 	}
 }
@@ -141,61 +142,43 @@ func TestTC47OSBaselineGeneration(t *testing.T) {
 			t.Fatalf("round %d first = %+v", round, out)
 		}
 		// 4. user +100、idle +300 → 25
-		if out := collect(g2, ticks(1100, 2300)); out != Value("25") {
+		if out := collect(g2, ticks(1100, 2300)); !sameOutcome(out, Value("25")) {
 			t.Fatalf("round %d second = %+v", round, out)
 		}
 	}
 }
 
-// T01-TC48 步驟 4：disk_used_percent 依 df 公式，free 不含 root 保留區
+// T01-TC48 步驟 4：filesystem.used_percent 依 df 公式，free 不含 root 保留區；容量為 0 只該欄失敗
 func TestTC48DiskUsedPercent(t *testing.T) {
-	s := &fakeSampler{st: diskStat{Blocks: 1000, Bfree: 300, Bavail: 200, Bsize: 4096}}
+	s := &fakeSampler{st: diskStat{Blocks: 1000, Bfree: 300, Bavail: 200, Bsize: 4096, Files: 9, Ffree: 4, ReadOnly: true}}
 	p := map[string]any{"path": "/"}
-	want := map[string]string{
-		"disk_used_percent": strconv.FormatFloat(700.0/900*100, 'f', -1, 64),
-		"disk_total_bytes":  "4096000",
-		"disk_free_bytes":   "819200",
-	}
-	for capability, w := range want {
-		if got := osCollect(s, newBaselines(), capability, p); got != Value(w) {
-			t.Errorf("%s = %+v, want %s", capability, got, w)
-		}
-	}
+	wantFields(t, "filesystem", osCollect(s, newBaselines(), "filesystem", p), map[string]string{
+		"used_percent": strconv.FormatFloat(700.0/900*100, 'f', -1, 64),
+		"total_bytes":  "4096000", "free_bytes": "819200", "used_bytes": "2867200",
+		"inodes_total": "9", "inodes_free": "4", "readonly": "true",
+	}, nil)
 	s.st = diskStat{}
-	if got := osCollect(s, newBaselines(), "disk_used_percent", p); got.Kind != KindError ||
-		!strings.HasPrefix(got.Summary, ReasonSourceUnreadable+": ") {
-		t.Errorf("容量為 0 = %+v, want source_unreadable", got)
-	}
+	wantFields(t, "容量為 0", osCollect(s, newBaselines(), "filesystem", p), map[string]string{
+		"total_bytes": "0", "free_bytes": "0", "used_bytes": "0", "inodes_total": "0", "inodes_free": "0", "readonly": "false",
+	}, map[string]string{"used_percent": "error " + ReasonSourceUnreadable})
 }
 
 // 其他能力的取值字面與錯誤分類
 func TestOSCollectValuesAndErrors(t *testing.T) {
 	s := &fakeSampler{}
 	iface := map[string]any{"interface": "eth0"}
-	want := []struct {
-		capability string
-		params     map[string]any
-		value      string
-	}{
-		{"mem_total_bytes", nil, "2048"},
-		{"mem_available_bytes", nil, "512"},
-		{"mem_used_percent", nil, "75"},
-		{"load_1m", nil, "0.5"},
-		{"load_5m", nil, "1.25"},
-		{"load_15m", nil, "2"},
-		{"uptime_seconds", nil, "12.5"},
-		{"net_rx_bytes", iface, "1"},
-		{"net_rx_packets", iface, "2"},
-		{"net_rx_errors", iface, "3"},
-		{"net_tx_bytes", iface, "4"},
-		{"net_tx_packets", iface, "5"},
-		{"net_tx_errors", iface, "6"},
+	wantFields(t, "memory", osCollect(s, newBaselines(), "memory", nil),
+		map[string]string{"total_bytes": "2048", "available_bytes": "512", "used_percent": "75"},
+		map[string]string{"swap_total_bytes": "unsupported unsupported", "swap_free_bytes": "unsupported unsupported"})
+	wantFields(t, "load", osCollect(s, newBaselines(), "load", nil),
+		map[string]string{"load_1m": "0.5", "load_5m": "1.25", "load_15m": "2"}, nil)
+	if got := osCollect(s, newBaselines(), "uptime_seconds", nil); val(got) != "12.5" {
+		t.Errorf("uptime_seconds = %+v", got)
 	}
-	for _, w := range want {
-		if got := osCollect(s, newBaselines(), w.capability, w.params); got != Value(w.value) {
-			t.Errorf("%s = %+v, want %s", w.capability, got, w.value)
-		}
-	}
+	wantFields(t, "net_stats", osCollect(s, newBaselines(), "net_stats", iface), map[string]string{
+		"rx_bytes": "1", "rx_packets": "2", "rx_errors": "3", "tx_bytes": "4", "tx_packets": "5", "tx_errors": "6",
+		"rx_dropped": "0", "tx_dropped": "0",
+	}, nil)
 
 	// 已分類錯誤保留種類與 reason；未分類者為 source_unreadable
 	errs := []struct {
@@ -211,7 +194,7 @@ func TestOSCollectValuesAndErrors(t *testing.T) {
 	for _, e := range errs {
 		s.err = e.err
 		got := osCollect(s, newBaselines(), "uptime_seconds", nil)
-		if got.Kind != e.kind || got.Value != "" || !strings.HasPrefix(got.Summary, e.reason+": ") {
+		if got.Kind != e.kind || got.Fields != nil || !strings.HasPrefix(got.Summary, e.reason+": ") {
 			t.Errorf("%v = %+v, want %s %s", e.err, got, e.kind, e.reason)
 		}
 	}
@@ -225,12 +208,12 @@ func TestOSValidate(t *testing.T) {
 		want       string // 期望的 ParamError.Param；空字串表示合格
 	}{
 		{"cpu_usage", nil, ""},
-		{"disk_free_bytes", map[string]any{"path": "/var"}, ""},
-		{"disk_free_bytes", nil, "path"},
-		{"disk_free_bytes", map[string]any{"path": "rel/P-SECRET"}, "path"},
-		{"disk_free_bytes", map[string]any{"path": 1}, "path"},
-		{"net_rx_bytes", map[string]any{"interface": "eth0"}, ""},
-		{"net_rx_bytes", map[string]any{"interface": ""}, "interface"},
+		{"filesystem", map[string]any{"path": "/var"}, ""},
+		{"filesystem", nil, "path"},
+		{"filesystem", map[string]any{"path": "rel/P-SECRET"}, "path"},
+		{"filesystem", map[string]any{"path": 1}, "path"},
+		{"net_stats", map[string]any{"interface": "eth0"}, ""},
+		{"net_stats", map[string]any{"interface": ""}, "interface"},
 	}
 	for _, c := range cases {
 		errs := validateOS(c.capability, c.params)

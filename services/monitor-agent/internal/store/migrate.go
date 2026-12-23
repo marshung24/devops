@@ -16,7 +16,7 @@ type migration struct {
 }
 
 // migrate 檢查檔案版本並逐版遷移到 CurrentSchema，最後確認 stream 列存在。
-// 版本過新回 schema_too_new 且不寫檔；某步失敗回 migration_failed，該步回捲、檔案停在上一版。
+// 版本過新回 schema_too_new、早於起始版回 schema_too_old，兩者都不寫檔；某步失敗回 migration_failed，該步回捲、檔案停在上一版。
 func (d *DB) migrate() error {
 	var v int
 	if err := d.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
@@ -25,8 +25,11 @@ func (d *DB) migrate() error {
 	if v > CurrentSchema {
 		return &Error{Code: CodeSchemaTooNew, Err: fmt.Errorf("file schema %d > supported %d", v, CurrentSchema)}
 	}
-	// 步驟自 v1 起；user_version 為 0 的檔（未建完的空檔）沒有可套用的步驟，交給下方 stream 檢查
-	if v >= 1 {
+	// 早於起始版的檔不遷移，處置是刪除狀態目錄；user_version 為 0 的檔（未建完的空檔）交給下方 stream 檢查
+	if v >= 1 && v < baseSchema {
+		return &Error{Code: CodeSchemaTooOld, Err: fmt.Errorf("file schema %d < supported %d; 刪除狀態目錄後重啟", v, baseSchema)}
+	}
+	if v >= baseSchema {
 		for _, m := range migrations {
 			if m.to <= v {
 				continue

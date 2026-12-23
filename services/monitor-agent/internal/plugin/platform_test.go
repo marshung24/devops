@@ -2,11 +2,12 @@ package plugin
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 )
 
-// gateFactory 把內建註冊項的 New 換成計數替身：建出的模組只記呼叫並回固定值，Validate 沿用正式實作
+// gateFactory 把內建註冊項的 New 換成計數替身：建出的模組只記呼叫並對目錄的每欄回 ok，Validate 沿用正式實作
 type gateFactory struct {
 	mu      sync.Mutex
 	created map[string]int // 模組名 → 建立次數
@@ -22,7 +23,12 @@ func (m *gateModule) Collect(_ context.Context, req Request) Outcome {
 	m.f.mu.Lock()
 	m.f.calls[req.Module+"."+req.Capability]++
 	m.f.mu.Unlock()
-	return Value("ok")
+	fs, _ := ItemFields(req.Module, req.Capability, req.Params)
+	out := map[string]FieldResult{}
+	for name := range fs {
+		out[name] = FieldValue("ok")
+	}
+	return Fields(out)
 }
 
 func (m *gateModule) Close() {}
@@ -63,49 +69,65 @@ func sampleParams(c CatalogEntry) map[string]any {
 	return p
 }
 
-// T02-TC12：注入 darwin 時 ✘ 能力回 unsupported 且不建模組，取消優先於閘門
+// 注入 darwin 時全欄 ✘ 能力回 unsupported 且不建模組，部分欄 ✘ 能力照常呼叫並覆寫 ✘ 欄，取消優先於閘門；Validate 不看平台
 func TestTC12PlatformGate(t *testing.T) {
 	ctx := context.Background()
 	r, f := newGateRegistry("darwin")
+	lr, lf := newGateRegistry("linux")
+	partial := 0
 
-	// 1、2. 每項能力：Validate 都通過；✘ 回固定摘要且不進模組，✔ 照常進模組
 	for _, c := range Catalog() {
 		n := c.FullName()
 		p := sampleParams(c)
-		if errs := r.Validate(c.Module, c.Name, p); len(errs) != 0 {
-			t.Errorf("%s Validate = %v", n, errs)
+		if errs, lerrs := r.Validate(c.Module, c.Name, p), lr.Validate(c.Module, c.Name, p); len(errs) != 0 || len(lerrs) != 0 {
+			t.Errorf("%s Validate darwin %v、linux %v", n, errs, lerrs)
 		}
 		before := f.created[c.Module]
 		out := r.Collect(ctx, Request{ItemID: n, Module: c.Module, Capability: c.Name, Params: p})
-		if c.Darwin.Level == LevelUnsupported {
-			if out.Kind != KindUnsupported || out.Summary != "unsupported: 本能力只支援 Linux" || out.Value != "" ||
+		linuxOnly := c.LinuxOnlyFields()
+		switch {
+		case len(linuxOnly) == len(c.Fields):
+			if out.Kind != KindUnsupported || out.Summary != "unsupported: 本能力只支援 Linux" || out.Fields != nil ||
 				f.calls[n] != 0 || f.created[c.Module] != before {
-				t.Errorf("%s (✘) = %+v, calls %d, created %d→%d", n, out, f.calls[n], before, f.created[c.Module])
+				t.Errorf("%s (全欄 ✘) = %+v, calls %d, created %d→%d", n, out, f.calls[n], before, f.created[c.Module])
 			}
 			continue
+		case len(linuxOnly) > 0:
+			partial++
 		}
-		if out != Value("ok") || f.calls[n] != 1 {
-			t.Errorf("%s (✔) = %+v, calls %d", n, out, f.calls[n])
+		if fs, _ := ItemFields(c.Module, c.Name, p); f.calls[n] != 1 || len(out.Fields) != len(fs) {
+			t.Errorf("%s = %+v, calls %d", n, out, f.calls[n])
+			continue
+		}
+		for name, fr := range out.Fields {
+			want := FieldValue("ok")
+			if slices.Contains(linuxOnly, name) {
+				want = FieldResult{Kind: KindUnsupported, Summary: "unsupported: 本能力只支援 Linux"}
+			}
+			if fr != want {
+				t.Errorf("%s.%s = %+v, want %+v", n, name, fr, want)
+			}
 		}
 	}
-	if c, ok := CatalogLookup("file", "sha256"); !ok || c.Darwin.Level != LevelSupported {
-		t.Errorf("file.sha256 應為 macOS ✔：%+v", c.Darwin)
+	if partial == 0 {
+		t.Error("目錄沒有部分欄 ✘ 的能力")
+	}
+	if c, ok := CatalogLookup("file", "sha256"); !ok || c.Fields[0].Darwin.Level != LevelSupported {
+		t.Errorf("file.sha256 應為 macOS ✔：%+v", c.Fields)
 	}
 
-	// 3. 已取消的 ctx 先回 canceled；平台為 linux 時 ✘ 能力進模組
+	// 已取消的 ctx 先回 canceled；平台為 linux 時 ✘ 能力照常進模組、不覆寫
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	lr, lf := newGateRegistry("linux")
-	for n := range linuxOnly() {
+	for n := range darwinGates() {
 		c, _ := catalogByName(n)
 		req := Request{ItemID: n, Module: c.Module, Capability: c.Name, Params: sampleParams(c)}
 		if out := r.Collect(canceled, req); out.Kind != KindError || out.Summary[:len(ReasonCanceled)] != ReasonCanceled {
 			t.Errorf("%s 已取消 = %+v, want canceled", n, out)
 		}
-		if out := lr.Collect(ctx, req); out != Value("ok") || lf.calls[n] != 1 {
+		if out := lr.Collect(ctx, req); len(vals(out)) != len(c.Fields) || lf.calls[n] != 1 {
 			t.Errorf("%s 在 linux = %+v, calls %d", n, out, lf.calls[n])
 		}
-		break
 	}
 }
 

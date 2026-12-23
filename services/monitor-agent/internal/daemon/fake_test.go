@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -15,6 +16,21 @@ import (
 	"monitor-agent/internal/plugin"
 	"monitor-agent/internal/store"
 )
+
+// valueOf 取 values 中單欄 value 的成功值；不是單欄成功時 ok 為 false
+func valueOf(values *string) (v string, ok bool) {
+	if values == nil {
+		return "", false
+	}
+	var m map[string]struct {
+		Status string
+		Value  *string
+	}
+	if json.Unmarshal([]byte(*values), &m) != nil || len(m) != 1 || m["value"].Status != store.StatusSuccess || m["value"].Value == nil {
+		return "", false
+	}
+	return *m["value"].Value, true
+}
 
 // FakeClock 的 Advance 同時推進牆鐘與單調時鐘，SetWall 只改牆鐘；SleepUntil 在單調時鐘達標時喚醒
 type FakeClock struct {

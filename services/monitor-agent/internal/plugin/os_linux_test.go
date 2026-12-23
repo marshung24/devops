@@ -32,38 +32,29 @@ const (
 		"  eth0:12345     67    8    0    0     0          0         0    23456     78    9    0    0     0       0          0\n"
 )
 
-// T01-TC48 步驟 3：兩份 meminfo；缺 MemAvailable 回 unsupported
+// T01-TC48 步驟 3：兩份 meminfo；缺 MemAvailable 時 available_bytes、used_percent 為 unsupported，其餘欄照常
 func TestTC48Meminfo(t *testing.T) {
-	full := fakeProc(t, map[string]string{"meminfo": meminfoFull})
-	old := fakeProc(t, map[string]string{"meminfo": meminfoOld})
-	for _, s := range []linuxSampler{full, old} {
-		if got := osCollect(s, newBaselines(), "mem_total_bytes", nil); got != Value("2097152000") {
-			t.Errorf("mem_total_bytes = %+v, want 2048000×1024", got)
-		}
-	}
-	if got := osCollect(full, newBaselines(), "mem_available_bytes", nil); got != Value("524288000") {
-		t.Errorf("mem_available_bytes = %+v", got)
-	}
-	if got := osCollect(full, newBaselines(), "mem_used_percent", nil); got != Value("75") {
-		t.Errorf("mem_used_percent = %+v", got)
-	}
-	for _, capability := range []string{"mem_available_bytes", "mem_used_percent"} {
-		if got := osCollect(old, newBaselines(), capability, nil); got.Kind != KindUnsupported || got.Value != "" ||
-			!strings.HasPrefix(got.Summary, reasonUnsupported+": ") {
-			t.Errorf("缺 MemAvailable %s = %+v, want unsupported", capability, got)
-		}
-	}
+	swap := "SwapTotal:        1000 kB\nSwapFree:          400 kB\n"
+	full := fakeProc(t, map[string]string{"meminfo": meminfoFull + swap})
+	old := fakeProc(t, map[string]string{"meminfo": meminfoOld + swap})
+	wantFields(t, "full", osCollect(full, newBaselines(), "memory", nil), map[string]string{
+		"total_bytes": "2097152000", "available_bytes": "524288000", "used_percent": "75",
+		"swap_total_bytes": "1024000", "swap_free_bytes": "409600",
+	}, nil)
+	wantFields(t, "缺 MemAvailable", osCollect(old, newBaselines(), "memory", nil),
+		map[string]string{"total_bytes": "2097152000", "swap_total_bytes": "1024000", "swap_free_bytes": "409600"},
+		map[string]string{"available_bytes": "unsupported unsupported", "used_percent": "unsupported unsupported"})
 }
 
 // T01-TC48 步驟 5：path 不存在、interface 不在介面表回 error
 func TestTC48NotFound(t *testing.T) {
 	s := fakeProc(t, map[string]string{"net/dev": netDev})
 	missing := filepath.Join(t.TempDir(), "missing")
-	if got := osCollect(s, newBaselines(), "disk_free_bytes", map[string]any{"path": missing}); got.Kind != KindError ||
+	if got := osCollect(s, newBaselines(), "filesystem", map[string]any{"path": missing}); got.Kind != KindError ||
 		!strings.HasPrefix(got.Summary, ReasonPathNotFound+": ") || strings.Contains(got.Summary, missing) {
 		t.Errorf("path 不存在 = %+v", got)
 	}
-	if got := osCollect(s, newBaselines(), "net_rx_bytes", map[string]any{"interface": "nope0"}); got.Kind != KindError ||
+	if got := osCollect(s, newBaselines(), "net_stats", map[string]any{"interface": "nope0"}); got.Kind != KindError ||
 		!strings.HasPrefix(got.Summary, ReasonInterfaceNotFound+": ") {
 		t.Errorf("interface 不存在 = %+v", got)
 	}
@@ -81,11 +72,10 @@ func TestLinuxSamplerParse(t *testing.T) {
 	if err != nil || len(c.Ticks) != 8 || c.Ticks[7] != 8 || c.Idle != 3 || c.IOWait != 4 || c.Width != 64 {
 		t.Errorf("cpu = %+v, %v", c, err)
 	}
-	want := map[string]string{"load_1m": "0.52", "load_5m": "0.58", "load_15m": "0.59", "uptime_seconds": "12345.67"}
-	for capability, w := range want {
-		if got := osCollect(s, newBaselines(), capability, nil); got != Value(w) {
-			t.Errorf("%s = %+v, want %s", capability, got, w)
-		}
+	wantFields(t, "load", osCollect(s, newBaselines(), "load", nil),
+		map[string]string{"load_1m": "0.52", "load_5m": "0.58", "load_15m": "0.59"}, nil)
+	if got := osCollect(s, newBaselines(), "uptime_seconds", nil); val(got) != "12345.67" {
+		t.Errorf("uptime_seconds = %+v", got)
 	}
 	n, err := s.netDev("eth0")
 	if err != nil || n != (netCounters{RxBytes: 12345, RxPackets: 67, RxErrors: 8, TxBytes: 23456, TxPackets: 78, TxErrors: 9}) {
@@ -93,7 +83,7 @@ func TestLinuxSamplerParse(t *testing.T) {
 	}
 
 	bad := fakeProc(t, map[string]string{"stat": "cpu 1 2 3\n", "uptime": "x\n"})
-	for _, capability := range []string{"cpu_usage", "uptime_seconds", "load_1m", "mem_total_bytes"} {
+	for _, capability := range []string{"cpu_usage", "uptime_seconds", "load", "memory"} {
 		if got := osCollect(bad, newBaselines(), capability, nil); got.Kind != KindError ||
 			!strings.HasPrefix(got.Summary, ReasonSourceUnreadable+": ") {
 			t.Errorf("%s = %+v, want source_unreadable", capability, got)
@@ -107,8 +97,8 @@ func TestLinuxSamplerReal(t *testing.T) {
 	if _, err := s.cpu(); err != nil {
 		t.Errorf("cpu: %v", err)
 	}
-	if _, err := s.memTotal(); err != nil {
-		t.Errorf("memTotal: %v", err)
+	if mi, err := s.memory(); err != nil || mi.AvailErr != nil || mi.SwapErr != nil {
+		t.Errorf("memory: %+v, %v", mi, err)
 	}
 	if st, err := s.disk("/"); err != nil || st.Bsize == 0 {
 		t.Errorf("disk /: %+v, %v", st, err)

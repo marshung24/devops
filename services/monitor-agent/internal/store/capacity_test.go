@@ -25,11 +25,11 @@ func usedNow(t *testing.T, d *DB) int64 {
 	return (queryInt(t, d, `PRAGMA page_count`) - queryInt(t, d, `PRAGMA freelist_count`)) * queryInt(t, d, `PRAGMA page_size`)
 }
 
-// observedAt 是引用 (v1, a) 且觀測時刻為 at 的 success 結果。
+// observedAt 是引用 (v1, a) 且觀測時刻為 at 的 success 結果；values 原文取 value
 func observedAt(at time.Time, value string) Result {
 	r := okResult()
 	r.ObservedAt = at
-	r.Value = &value
+	r.Values = &value
 	return r
 }
 

@@ -16,7 +16,7 @@ import (
 )
 
 // DefSchema 是投影結構的版本；投影欄位或其意義改變時遞增
-const DefSchema = 1
+const DefSchema = 2
 
 // Effective 是一份設定的有效定義：版本與依 item_id 排序的逐項投影
 type Effective struct {
@@ -37,13 +37,27 @@ type projection struct {
 	IntervalMinutes int               `json:"interval_minutes"`
 	TimeoutSeconds  int               `json:"timeout_seconds"`
 	Source          any               `json:"source"`
-	ValueType       *string           `json:"value_type"`
-	Kind            *string           `json:"kind"`
-	Unit            *string           `json:"unit"`
-	Window          *string           `json:"window"`
+	Fields          map[string]field  `json:"fields"`
 	Target          string            `json:"target"`
 	Tags            map[string]string `json:"tags"`
 	Description     *string           `json:"description"`
+}
+
+// field 是一欄的語意；kind、unit、window 只在 number 有值，其餘為 null
+type field struct {
+	ValueType *string `json:"value_type"`
+	Kind      *string `json:"kind"`
+	Unit      *string `json:"unit"`
+	Window    *string `json:"window"`
+}
+
+// newField 由語意四欄組出投影欄位；空字串為 null，非 number 時後三欄一律為 null
+func newField(vt, kind, unit, window string) field {
+	f := field{ValueType: nullable(vt)}
+	if vt == "number" {
+		f.Kind, f.Unit, f.Window = nullable(kind), nullable(unit), nullable(window)
+	}
+	return f
 }
 
 type moduleSource struct {
@@ -86,7 +100,7 @@ func Project(cfg *Config) (Effective, error) {
 	return eff, nil
 }
 
-// toProjection 組出單一項目的投影：語意欄依值型別與能力目錄定值，secret 引用只留絕對路徑
+// toProjection 組出單一項目的投影：欄位表依能力目錄或 script 自填語意定值，secret 引用只留絕對路徑
 func toProjection(cfg *Config, it Item) (projection, error) {
 	p := projection{
 		DefSchema: DefSchema, ID: it.ID, IntervalMinutes: it.IntervalMinutes, TimeoutSeconds: it.TimeoutSeconds,
@@ -96,8 +110,7 @@ func toProjection(cfg *Config, it Item) (projection, error) {
 		p.Tags = map[string]string{}
 	}
 
-	// 語意欄：module 項目逐欄取目錄固定值，目錄為 item 才取項目自填；script 項目全取自填
-	vt, kind, unit, window := it.ValueType, it.Kind, it.Unit, it.Window
+	// 欄位表：script 項目固定一欄 value、語意取自填；module 項目取能力目錄，目錄為 item 才取項目自填
 	if it.Script != "" {
 		args := it.Args
 		if args == nil {
@@ -108,28 +121,28 @@ func toProjection(cfg *Config, it Item) (projection, error) {
 			return p, err
 		}
 		p.Source = scriptSource{Type: "script", Path: it.Script, Args: args, Env: env.(map[string]any)}
-	} else {
-		c, ok := plugin.CatalogLookup(it.Module, it.Capability)
-		if !ok {
-			return p, fmt.Errorf("capability %s.%s not in catalog", it.Module, it.Capability)
-		}
-		pick := func(catalog, declared string) string {
-			if catalog == plugin.ItemDeclared {
-				return declared
-			}
-			return catalog
-		}
-		vt, kind, unit, window = pick(c.ValueType, vt), pick(c.Kind, kind), pick(c.Unit, unit), pick(c.Window, window)
-		params, err := projectTree(cfg, it.Params)
-		if err != nil {
-			return p, err
-		}
-		p.Source = moduleSource{Type: "module", Module: it.Module, Capability: it.Capability, Params: params.(map[string]any)}
+		p.Fields = map[string]field{plugin.SingleField: newField(it.ValueType, it.Kind, it.Unit, it.Window)}
+		return p, nil
 	}
-	p.ValueType = nullable(vt)
-	if vt == "number" {
-		p.Kind, p.Unit, p.Window = nullable(kind), nullable(unit), nullable(window)
+	fs, ok := plugin.ItemFields(it.Module, it.Capability, it.Params)
+	if !ok {
+		return p, fmt.Errorf("capability %s.%s not in catalog", it.Module, it.Capability)
 	}
+	pick := func(catalog, declared string) string {
+		if catalog == plugin.ItemDeclared {
+			return declared
+		}
+		return catalog
+	}
+	p.Fields = make(map[string]field, len(fs))
+	for name, f := range fs {
+		p.Fields[name] = newField(pick(f.ValueType, it.ValueType), pick(f.Kind, it.Kind), pick(f.Unit, it.Unit), pick(f.Window, it.Window))
+	}
+	params, err := projectTree(cfg, it.Params)
+	if err != nil {
+		return p, err
+	}
+	p.Source = moduleSource{Type: "module", Module: it.Module, Capability: it.Capability, Params: params.(map[string]any)}
 	return p, nil
 }
 

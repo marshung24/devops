@@ -269,7 +269,7 @@ func TestModuleItemKeepsParamsAndSemantics(t *testing.T) {
 id = "j"
 interval_minutes = 1
 module = "http"
-capability = "json_value"
+capability = "response"
 params = { url = "https://wan.example.com/json", pointer = "/a/b", headers = { Authorization = { secret_file = "secrets/h" } } }
 value_type = "number"
 kind = "gauge"

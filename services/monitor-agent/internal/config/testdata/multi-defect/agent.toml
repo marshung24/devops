@@ -15,16 +15,11 @@ interval_minutes = 0.5
 module = "os"
 capability = "uptime_seconds"
 
-# missing_field：目錄語意欄為 item，宣告 number 卻缺 window
+# missing_field：script 項目缺 value_type
 [[item]]
 id = "b.json"
 interval_minutes = 1
-module = "http"
-capability = "json_value"
-params = { url = "https://wan.example.com/stats", json_pointer = "/queue/depth" }
-value_type = "number"
-kind = "gauge"
-unit = "1"
+script = "scripts/t.sh"
 
 # semantic_mismatch：填的 unit 與目錄固定值不同
 [[item]]
@@ -47,7 +42,7 @@ kind = "gauge"
 id = "e.nifi"
 interval_minutes = 1
 module = "nifi"
-capability = "pg_running_count"
+capability = "pg_status"
 params = { base_url = "https://lan.example.com:8443", username = "monitor", password = "P-SECRET-LITERAL", pg_id = "0b6f7c3e-0000-1000-8000-000000000001" }
 
 # invalid_value：env 名稱用了保留前綴
@@ -63,5 +58,5 @@ value_type = "bool"
 id = "g.disk"
 interval_minutes = 1
 module = "os"
-capability = "disk_free_bytes"
+capability = "filesystem"
 params = { path = "rel/P-SECRET" }

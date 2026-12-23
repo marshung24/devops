@@ -13,10 +13,9 @@ type unsupportedSampler struct{ linuxOnlyMethods }
 
 var errNoSampler = errUnsupported("本平台未提供 os 取樣器")
 
-func (unsupportedSampler) cpu() (cpuSample, error)               { return cpuSample{}, errNoSampler }
-func (unsupportedSampler) memTotal() (uint64, error)             { return 0, errNoSampler }
-func (unsupportedSampler) memAvailable() (uint64, uint64, error) { return 0, 0, errNoSampler }
-func (unsupportedSampler) disk(string) (diskStat, error)         { return diskStat{}, errNoSampler }
-func (unsupportedSampler) loadavg() ([3]float64, error)          { return [3]float64{}, errNoSampler }
-func (unsupportedSampler) uptime() (float64, error)              { return 0, errNoSampler }
-func (unsupportedSampler) netDev(string) (netCounters, error)    { return netCounters{}, errNoSampler }
+func (unsupportedSampler) cpu() (cpuSample, error)            { return cpuSample{}, errNoSampler }
+func (unsupportedSampler) memory() (memInfo, error)           { return memInfo{}, errNoSampler }
+func (unsupportedSampler) disk(string) (diskStat, error)      { return diskStat{}, errNoSampler }
+func (unsupportedSampler) loadavg() ([3]float64, error)       { return [3]float64{}, errNoSampler }
+func (unsupportedSampler) uptime() (float64, error)           { return 0, errNoSampler }
+func (unsupportedSampler) netDev(string) (netCounters, error) { return netCounters{}, errNoSampler }

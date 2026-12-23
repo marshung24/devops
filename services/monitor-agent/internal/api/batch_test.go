@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"monitor-agent/internal/plugin"
 	"monitor-agent/internal/store"
 )
 
@@ -71,10 +73,10 @@ func TestTC31BatchWire(t *testing.T) {
 	if err := st.SaveDefinitions(ctx, "v1", items); err != nil {
 		t.Fatal(err)
 	}
-	big, dur := "18446744073709551615", int64(5)
+	big, dur := `{"value":{"status":"success","value":"18446744073709551615"}}`, int64(5)
 	for _, r := range []store.Result{
 		{ItemID: "ok", DefVersion: "v1", SlotAt: batchT0, ObservedAt: batchT0.Add(1500 * time.Microsecond),
-			Status: store.StatusSuccess, DurationMS: &dur, Value: &big},
+			Status: store.StatusSuccess, DurationMS: &dur, Values: &big},
 		{ItemID: "skip", DefVersion: "v1", SlotAt: batchT0, ObservedAt: batchT0,
 			Status: store.StatusSkipped, SkipReason: store.SkipPreviousRunning},
 	} {
@@ -103,10 +105,13 @@ func TestTC31BatchWire(t *testing.T) {
 	if err := json.Unmarshal(top["records"], &recs); err != nil || len(recs) != 2 {
 		t.Fatalf("records %s: %v", top["records"], err)
 	}
-	// 2. 成功紀錄的 value 是 JSON 字串字面；時間為 UTC 毫秒、Z 結尾
+	// 2. 成功紀錄的 values 原樣嵌入為 JSON 物件，值為字串字面；時間為 UTC 毫秒、Z 結尾
 	ok, skip := recs[0], recs[1]
-	if got := string(ok["value"]); got != `"18446744073709551615"` {
-		t.Errorf("value = %s", got)
+	if got := string(ok["values"]); got != big {
+		t.Errorf("values = %s", got)
+	}
+	if _, has := ok["value"]; has {
+		t.Error("record still has value key")
 	}
 	if got := string(ok["observed_at"]); got != `"2026-12-16T01:02:00.001Z"` {
 		t.Errorf("observed_at = %s", got)
@@ -115,7 +120,7 @@ func TestTC31BatchWire(t *testing.T) {
 		t.Errorf("success record %v", ok)
 	}
 	// 3. 略過紀錄的可為 null 欄位鍵存在且為 null
-	for _, k := range []string{"value", "duration_ms", "error_summary"} {
+	for _, k := range []string{"values", "duration_ms", "error_summary"} {
 		if v, exists := skip[k]; !exists || string(v) != "null" {
 			t.Errorf("skipped %s = %q (exists %v)", k, v, exists)
 		}
@@ -181,4 +186,65 @@ func TestWireBatchMapping(t *testing.T) {
 	if err := json.Unmarshal(raw, &back); err != nil || !time.Time(back).Equal(time.Time(at)) {
 		t.Errorf("round trip %v: %v", time.Time(back), err)
 	}
+}
+
+// T03-TC09：欄位最多的能力寫 300 筆最壞情況的 partial 紀錄（一欄有值、其餘欄帶 1,024 bytes 摘要），
+// 單筆 values 在 64 KiB 內，暫存用量依位元組計入，取批回應在 300 × 64 KiB 的界限內且 values 原樣交出
+func TestTC09BatchOf300Bound(t *testing.T) {
+	st, get := batchServer(t)
+	ctx := context.Background()
+	var widest plugin.CatalogEntry
+	for _, c := range plugin.Catalog() {
+		if len(c.Fields) > len(widest.Fields) {
+			widest = c
+		}
+	}
+	vals := map[string]map[string]string{}
+	for i, f := range widest.Fields {
+		if i == 0 {
+			vals[f.Name] = map[string]string{"status": "success", "value": "18446744073709551615"}
+			continue
+		}
+		vals[f.Name] = map[string]string{"status": "error", "summary": "source_unreadable: " + strings.Repeat("e", 1024-len("source_unreadable: "))}
+	}
+	raw, _ := json.Marshal(vals)
+	values := string(raw)
+	if len(values) > 64<<10 {
+		t.Fatalf("%s values = %d bytes, over 64 KiB", widest.FullName(), len(values))
+	}
+
+	if err := st.SaveDefinitions(ctx, "v1", []store.DefinitionItem{{ItemID: "w", Body: []byte(`{}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	before := st.Usage().UsedBytes
+	dur := int64(1)
+	for i := range 300 {
+		slot := batchT0.Add(time.Duration(i) * time.Minute)
+		if _, err := st.Append(ctx, store.Result{ItemID: "w", DefVersion: "v1", SlotAt: slot, ObservedAt: slot,
+			Status: store.StatusPartial, DurationMS: &dur, Values: &values}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if grown := st.Usage().UsedBytes - before; grown < int64(300*len(values)) {
+		t.Fatalf("used_bytes grew %d, want ≥ %d", grown, 300*len(values))
+	}
+
+	body := get()
+	var b struct {
+		Records []struct {
+			Values json.RawMessage `json:"values"`
+		} `json:"records"`
+	}
+	if err := json.Unmarshal(body, &b); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Records) != 300 || len(body) > 300*(64<<10) {
+		t.Fatalf("records = %d, body = %d bytes", len(b.Records), len(body))
+	}
+	for _, r := range b.Records {
+		if string(r.Values) != values {
+			t.Fatalf("values changed: %.80s", r.Values)
+		}
+	}
+	t.Logf("%s：%d 欄，單筆 values %d bytes，300 筆回應 %d bytes", widest.FullName(), len(widest.Fields), len(values), len(body))
 }

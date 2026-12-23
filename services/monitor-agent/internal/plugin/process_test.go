@@ -37,7 +37,7 @@ func TestProcessAliveFake(t *testing.T) {
 	}
 	m := &processModule{scan: fakeProcs(nil, procs...)}
 	for name, want := range map[string]string{"zomb": "false", "live": "true", "both": "true", "liv": "false", "none": "false"} {
-		if out := m.Collect(context.Background(), req(name)); out.Kind != KindValue || out.Value != want {
+		if out := m.Collect(context.Background(), req(name)); val(out) != want {
 			t.Errorf("alive(%s) = %+v，期望 %s", name, out, want)
 		}
 	}

@@ -91,7 +91,7 @@ func TestCallModule_ReturnsBeforeDeadline(t *testing.T) {
 	r, released := roundOf(it, 7)
 
 	res := CallModule(context.Background(), clk, col, r)
-	if res.TimedOut || res.Outcome != plugin.Value("42") {
+	if res.TimedOut || !reflect.DeepEqual(res.Outcome, plugin.Value("42")) {
 		t.Fatalf("result = %+v", res)
 	}
 	if !res.ObservedAt.Equal(t0) || res.Elapsed != 200*time.Millisecond {
@@ -103,15 +103,6 @@ func TestCallModule_ReturnsBeforeDeadline(t *testing.T) {
 	}
 	waitFor(t, "slot released", func() bool { return released() == 1 })
 
-	// 能力目錄語意欄為 item 者帶項目宣告的語意欄
-	it = config.Item{ID: "j", TimeoutSeconds: 1, Module: "http", Capability: "json_value", Params: params,
-		ValueType: "number", Kind: "gauge", Unit: "count", Window: "instant"}
-	r, _ = roundOf(it, 7)
-	CallModule(context.Background(), clk, col, r)
-	d := col.reqs[1].Declared
-	if d == nil || *d != (plugin.Declared{ValueType: "number", Kind: "gauge", Unit: "count", Window: "instant"}) {
-		t.Fatalf("declared = %+v", d)
-	}
 }
 
 // 停機取消：不等忽略 ctx 的模組，立即交出 canceled；名額等模組真正返回才收回
@@ -171,7 +162,7 @@ func TestTC38_StuckModuleHoldsSlot(t *testing.T) {
 	waitFor(t, "loop and deadline sleeping", func() bool { return clk.Waiters() == 2 })
 	clk.Advance(time.Second)
 	waitFor(t, "timeout result", func() bool { return len(ex.snapshot()) == 1 })
-	if res := ex.snapshot()[0]; !res.TimedOut || res.Elapsed < time.Second || res.Outcome != (plugin.Outcome{}) {
+	if res := ex.snapshot()[0]; !res.TimedOut || res.Elapsed < time.Second || !reflect.DeepEqual(res.Outcome, plugin.Outcome{}) {
 		t.Fatalf("result = %+v", res)
 	}
 	if !held() {

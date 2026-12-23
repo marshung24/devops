@@ -35,10 +35,10 @@ func TestTCPConnect(t *testing.T) {
 	tmp.Close()
 
 	bg := context.Background()
-	if out := m.Collect(bg, tcpReq("127.0.0.1", open, 0)); out.Kind != KindValue || out.Value != "true" {
+	if out := m.Collect(bg, tcpReq("127.0.0.1", open, 0)); val(out) != "true" {
 		t.Errorf("監聽 port: %+v，期望 true", out)
 	}
-	if out := m.Collect(bg, tcpReq("127.0.0.1", closed, 0)); out.Kind != KindValue || out.Value != "false" {
+	if out := m.Collect(bg, tcpReq("127.0.0.1", closed, 0)); val(out) != "false" {
 		t.Errorf("關閉 port: %+v，期望 false", out)
 	}
 	if out := m.Collect(bg, tcpReq("no-such.invalid", 80, 0)); out.Kind != KindError ||
@@ -50,7 +50,7 @@ func TestTCPConnect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
 	defer cancel()
 	start := time.Now()
-	if out := m.Collect(ctx, tcpReq("192.0.2.1", 80, 200)); out.Kind != KindValue || out.Value != "false" {
+	if out := m.Collect(ctx, tcpReq("192.0.2.1", 80, 200)); val(out) != "false" {
 		t.Errorf("不可達: %+v，期望 false", out)
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -84,7 +84,7 @@ func TestTCPConnectFallback(t *testing.T) {
 		},
 	}
 	out := m.Collect(context.Background(), tcpReq("svc", 8080, 0))
-	if out.Value != "true" || len(tried) != 2 || tried[1] != "127.0.0.1:8080" {
+	if val(out) != "true" || len(tried) != 2 || tried[1] != "127.0.0.1:8080" {
 		t.Errorf("得 %+v，嘗試 %v", out, tried)
 	}
 	if budget <= 2*time.Second || budget > 3*time.Second {

@@ -11,16 +11,27 @@ import (
 // readmePath 是服務 README，相對於本套件目錄
 const readmePath = "../../README.md"
 
-// TestReadmeCatalog 對帳 README〈模組〉的模組標題、分類標題與能力列和 Catalog()：逐行、同序、文字完全一致
+// 目錄規模：能力數與 macOS 全欄 ✘ 的能力數
+const (
+	wantCapabilities = 24
+	wantAllLinuxOnly = 12
+)
+
+// TestReadmeCatalog 對帳 README〈模組〉的模組標題、分類標題、能力列與欄位列和 Catalog()：逐行、同序、文字完全一致。
+// 每個分類先列能力表、再列欄位表；欄位表依能力列序，各能力內依欄位宣告順序
 func TestReadmeCatalog(t *testing.T) {
 	raw, err := os.ReadFile(readmePath)
 	if err != nil {
 		t.Fatalf("讀 README: %v", err)
 	}
 	got := readmeCapabilityRows(t, string(raw))
-	var want []string
+	var want, fieldRows []string
 	var module, category string
+	flush := func() { want, fieldRows = append(want, fieldRows...), nil }
 	for _, c := range Catalog() {
+		if c.Module != module || c.Category != category {
+			flush()
+		}
 		if c.Module != module {
 			module, category = c.Module, ""
 			want = append(want, "### `"+module+"` 模組")
@@ -30,9 +41,13 @@ func TestReadmeCatalog(t *testing.T) {
 			want = append(want, "#### "+category)
 		}
 		want = append(want, renderRow(c))
+		for _, f := range c.Fields {
+			fieldRows = append(fieldRows, renderField(c, f))
+		}
 	}
+	flush()
 	if len(got) != len(want) {
-		t.Errorf("README 標題與能力列 %d 行，目錄 %d 行", len(got), len(want))
+		t.Errorf("README 標題、能力列與欄位列 %d 行，目錄 %d 行", len(got), len(want))
 	}
 	for i := 0; i < len(got) || i < len(want); i++ {
 		var g, w string
@@ -48,16 +63,17 @@ func TestReadmeCatalog(t *testing.T) {
 	}
 }
 
-// TestCatalogInvariants 檢查目錄自身符合 D01-IF08 語意規則
+// TestCatalogInvariants 檢查目錄自身符合 D01-IF08、D03-IF04 的語意規則
 func TestCatalogInvariants(t *testing.T) {
 	name := regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	fieldName := regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	window := regexp.MustCompile(`^(instant|since_previous_sample|moving_average:[1-9][0-9]*|since_counter_reset|item)$`)
 	seen := map[string]bool{}
 	cat := Catalog()
-	if len(cat) != 67 {
-		t.Errorf("能力數 %d，規格為 67", len(cat))
+	if len(cat) != wantCapabilities {
+		t.Errorf("能力數 %d，規格為 %d", len(cat), wantCapabilities)
 	}
-	linuxOnlyCount := 0
+	allLinuxOnly := 0
 	for i, c := range cat {
 		n := c.FullName()
 		if seen[n] {
@@ -83,51 +99,79 @@ func TestCatalogInvariants(t *testing.T) {
 		if !name.MatchString(c.Module) || !name.MatchString(c.Name) {
 			t.Errorf("%s: 名稱非 snake_case", n)
 		}
-		// 語意欄：kind、unit、window 只適用 number 或項目宣告
-		numeric := c.ValueType == "number" || c.ValueType == ItemDeclared
-		switch c.ValueType {
-		case "bool", "number", "text", "json", ItemDeclared:
-		default:
-			t.Errorf("%s: value_type %q 不合法", n, c.ValueType)
-		}
-		if numeric && (c.Kind == "" || c.Unit == "" || c.Window == "") || !numeric && c.Kind+c.Unit+c.Window != "" {
-			t.Errorf("%s: kind／unit／window 與 value_type 不一致", n)
-		}
-		if numeric && !window.MatchString(c.Window) {
-			t.Errorf("%s: window %q 不合法", n, c.Window)
-		}
-		if numeric && c.Kind != "gauge" && c.Kind != "counter" && c.Kind != ItemDeclared {
-			t.Errorf("%s: kind %q 不合法", n, c.Kind)
-		}
-		if (c.Kind == "counter") != (c.ResetSource != "") {
-			t.Errorf("%s: 重設來源只限且必有於 counter", n)
-		}
-		if c.SideEffect == "" || c.Cost == "" || c.Baseline == "" || c.Linux.Source == "" || c.Darwin.Source == "" {
-			t.Errorf("%s: 副作用、成本、比對基準或平台資料源缺漏", n)
-		}
-		// macOS ✘ 只有「只支援 Linux」一種語意（D02-IF01），來源欄須寫原因
-		if c.Darwin.Level == LevelUnsupported {
-			linuxOnlyCount++
-			if reason, ok := strings.CutPrefix(c.Darwin.Source, linuxOnlyPrefix); !ok || strings.TrimSpace(reason) == "" {
-				t.Errorf("%s: macOS ✘ 來源欄須為「%s<原因>」", n, linuxOnlyPrefix)
-			}
+		if c.SideEffect == "" || c.Cost == "" || len(c.Fields) == 0 {
+			t.Errorf("%s: 副作用、成本或欄位缺漏", n)
 		}
 		for _, p := range c.Params {
 			if !name.MatchString(p.Name) || p.Type == "" {
 				t.Errorf("%s: 參數 %q 名稱或型別不合法", n, p.Name)
 			}
 		}
+		if x := c.LinuxOnlyFields(); len(x) == len(c.Fields) {
+			allLinuxOnly++
+		}
+		fseen := map[string]bool{}
+		for _, f := range c.Fields {
+			fn := n + "." + f.Name
+			if f.Expand != "" {
+				fn = n + ".<" + f.Expand + ">"
+				if !slices.ContainsFunc(c.Params, func(p ParamSpec) bool { return p.Name == f.Expand && p.Type == ParamTable }) {
+					t.Errorf("%s: Expand 須指向 table 參數", fn)
+				}
+			} else if !fieldName.MatchString(f.Name) || fseen[f.Name] {
+				t.Errorf("%s: 欄位名不合法或重複", fn)
+			}
+			fseen[f.Name] = true
+			if f.Requires != "" && !slices.ContainsFunc(c.Params, func(p ParamSpec) bool { return p.Name == f.Requires }) {
+				t.Errorf("%s: Requires 須指向本能力的參數", fn)
+			}
+			if f.Title == "" || f.Definition == "" {
+				t.Errorf("%s: 欄位標題或簡述缺漏", fn)
+			}
+			// 語意欄：kind、unit、window 只適用 number 或項目宣告
+			numeric := f.ValueType == "number" || f.ValueType == ItemDeclared
+			switch f.ValueType {
+			case "bool", "number", "text", "json", ItemDeclared:
+			default:
+				t.Errorf("%s: value_type %q 不合法", fn, f.ValueType)
+			}
+			if numeric && (f.Kind == "" || f.Unit == "" || f.Window == "") || !numeric && f.Kind+f.Unit+f.Window != "" {
+				t.Errorf("%s: kind／unit／window 與 value_type 不一致", fn)
+			}
+			if numeric && !window.MatchString(f.Window) {
+				t.Errorf("%s: window %q 不合法", fn, f.Window)
+			}
+			if numeric && f.Kind != "gauge" && f.Kind != "counter" && f.Kind != ItemDeclared {
+				t.Errorf("%s: kind %q 不合法", fn, f.Kind)
+			}
+			if (f.Kind == "counter") != (f.ResetSource != "") {
+				t.Errorf("%s: 重設來源只限且必有於 counter", fn)
+			}
+			if f.Baseline == "" || f.Linux.Source == "" || f.Darwin.Source == "" {
+				t.Errorf("%s: 比對基準或平台資料源缺漏", fn)
+			}
+			if f.Linux.Level == LevelUnsupported {
+				t.Errorf("%s: Linux 欄不得為 ✘", fn)
+			}
+			// macOS ✘ 只有「只支援 Linux」一種語意（D02-IF01），來源欄須寫原因
+			if f.Darwin.Level == LevelUnsupported {
+				if reason, ok := strings.CutPrefix(f.Darwin.Source, linuxOnlyPrefix); !ok || strings.TrimSpace(reason) == "" {
+					t.Errorf("%s: macOS ✘ 來源欄須為「%s<原因>」", fn, linuxOnlyPrefix)
+				}
+			}
+		}
 	}
 	if len(catalogNav()) != len(cat) {
 		t.Errorf("導覽表 %d 項，目錄 %d 項；導覽表有不存在的能力", len(catalogNav()), len(cat))
 	}
-	if linuxOnlyCount != 35 {
-		t.Errorf("macOS ✘ 能力 %d 項，規格為 35", linuxOnlyCount)
+	if allLinuxOnly != wantAllLinuxOnly {
+		t.Errorf("macOS 全欄 ✘ 能力 %d 項，規格為 %d", allLinuxOnly, wantAllLinuxOnly)
 	}
 	// 回傳副本：改動不影響下次結果
 	cat[0].Name = "mutated"
 	cat[0].Params = append(cat[0].Params, ParamSpec{Name: "x"})
-	if c, ok := CatalogLookup("os", "cpu_usage"); !ok || len(c.Params) != 0 {
+	cat[0].Fields[0].Name = "mutated"
+	if c, ok := CatalogLookup("os", "cpu_usage"); !ok || len(c.Params) != 0 || c.Fields[0].Name != SingleField {
 		t.Errorf("Catalog() 回傳值改動影響目錄")
 	}
 	if _, ok := CatalogLookup("os", "no_such"); ok {
@@ -151,23 +195,37 @@ func readmeCapabilityRows(t *testing.T, readme string) []string {
 	return rows
 }
 
-// renderRow 把一列目錄排成 README 表格列；欄序：能力、參數、值語意、重設來源、副作用、成本、Linux、macOS arm64、比對基準
+// renderRow 把一個能力排成 README 能力表列；欄序：能力、參數、簡述、副作用、成本、macOS arm64
 func renderRow(c CatalogEntry) string {
-	cells := []string{
-		"`" + c.FullName() + "`<br>" + c.Title,
-		renderParams(c.Params),
-		renderSemantics(c),
-		orDash(c.ResetSource),
-		c.SideEffect,
-		c.Cost,
-		renderSupport(c.Linux),
-		renderSupport(c.Darwin),
-		c.Baseline,
+	return renderCells("`"+c.FullName()+"`<br>"+c.Title, renderParams(c.Params), c.Definition, c.SideEffect, c.Cost, renderDarwin(c))
+}
+
+// renderField 把一欄排成 README 欄位表列；欄序：欄位、值語意、重設來源、Linux、macOS arm64、比對基準
+func renderField(c CatalogEntry, f FieldSpec) string {
+	name := "`" + c.FullName() + "." + f.Name + "`"
+	if f.Expand != "" {
+		name = "`" + c.FullName() + "` 的 `" + f.Expand + "` 各鍵"
 	}
+	return renderCells(name+"<br>"+f.Title, renderSemantics(f), orDash(f.ResetSource), renderSupport(f.Linux), renderSupport(f.Darwin), f.Baseline)
+}
+
+// renderCells 以表格管線接起各格；格內的管線符號須跳脫
+func renderCells(cells ...string) string {
 	for i, s := range cells {
-		cells[i] = strings.ReplaceAll(s, "|", `\|`) // 表格內的管線符號須跳脫
+		cells[i] = strings.ReplaceAll(s, "|", `\|`)
 	}
 	return "| " + strings.Join(cells, " | ") + " |"
+}
+
+// renderDarwin 是能力表的 macOS 摘要：全欄 ✔ 或條件為 ✔，全欄 ✘ 為 ✘，其餘為部分欄 ✘
+func renderDarwin(c CatalogEntry) string {
+	switch x := len(c.LinuxOnlyFields()); x {
+	case 0:
+		return "✔"
+	case len(c.Fields):
+		return "✘"
+	}
+	return "部分欄 ✘"
 }
 
 // renderParams 每個參數一行：`名稱`（型別；必填或選填；預設；限制；secret）
@@ -195,15 +253,19 @@ func renderParams(ps []ParamSpec) string {
 	return strings.Join(out, "<br>")
 }
 
-// renderSemantics 依序列出 value_type、kind、unit、window 中適用者，再接值語意說明
-func renderSemantics(c CatalogEntry) string {
+// renderSemantics 先接欄位簡述（有 Requires 時註明出現條件），再依序列出 value_type、kind、unit、window 中適用者
+func renderSemantics(f FieldSpec) string {
 	var fs []string
-	for _, f := range []string{c.ValueType, c.Kind, c.Unit, c.Window} {
-		if f != "" {
-			fs = append(fs, "`"+f+"`")
+	for _, v := range []string{f.ValueType, f.Kind, f.Unit, f.Window} {
+		if v != "" {
+			fs = append(fs, "`"+v+"`")
 		}
 	}
-	return c.Definition + "<br>" + strings.Join(fs, "、")
+	def := f.Definition
+	if f.Requires != "" {
+		def += "；給 `" + f.Requires + "` 時才有此欄"
+	}
+	return def + "<br>" + strings.Join(fs, "、")
 }
 
 // renderSupport 排成 ✔／✘／條件 加資料源

@@ -27,6 +27,7 @@ type linuxSampler struct {
 	statfs  func(path string) (diskStat, error)
 	unameFn func() (unameInfo, error)
 	mntID   func(path string) (uint64, error) // 掛載點目前可見的 mount ID；核心不支援時回 errNoMntID
+	onRead  func(name string)                 // 每讀一個來源檔呼叫一次，供測試計數；nil 表示不計
 }
 
 // readProc 讀 <root>/proc 下的一個來源檔
@@ -36,6 +37,9 @@ func (s linuxSampler) readProc(name string) ([]byte, error) {
 
 // read 讀 root 下的一個來源檔；name 為相對路徑
 func (s linuxSampler) read(name string) ([]byte, error) {
+	if s.onRead != nil {
+		s.onRead(name)
+	}
 	return os.ReadFile(filepath.Join(s.root, name))
 }
 
@@ -87,33 +91,25 @@ func (s linuxSampler) meminfo(keys ...string) (map[string]uint64, error) {
 	return out, nil
 }
 
-func (s linuxSampler) memTotal() (uint64, error) {
-	m, err := s.meminfo("MemTotal")
+// memory 讀一次 /proc/meminfo：缺 MemTotal 整次失敗；缺 MemAvailable 列（舊核心）時可用量回 unsupported，不以估算值代替
+func (s linuxSampler) memory() (memInfo, error) {
+	m, err := s.meminfo("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")
 	if err != nil {
-		return 0, err
+		return memInfo{}, err
 	}
-	total, ok := m["MemTotal"]
-	if !ok {
-		return 0, errors.New("/proc/meminfo 缺 MemTotal")
+	if _, ok := m["MemTotal"]; !ok {
+		return memInfo{}, errors.New("/proc/meminfo 缺 MemTotal")
 	}
-	return total, nil
-}
-
-// memAvailable 缺 MemAvailable 列（舊核心）回 unsupported，不以估算值代替
-func (s linuxSampler) memAvailable() (uint64, uint64, error) {
-	m, err := s.meminfo("MemTotal", "MemAvailable")
-	if err != nil {
-		return 0, 0, err
+	mi := memInfo{Total: m["MemTotal"], Avail: m["MemAvailable"], SwapTotal: m["SwapTotal"], SwapFree: m["SwapFree"]}
+	if _, ok := m["MemAvailable"]; !ok {
+		mi.AvailErr = errUnsupported("/proc/meminfo 無 MemAvailable")
 	}
-	total, ok := m["MemTotal"]
-	if !ok {
-		return 0, 0, errors.New("/proc/meminfo 缺 MemTotal")
+	_, ok1 := m["SwapTotal"]
+	_, ok2 := m["SwapFree"]
+	if !ok1 || !ok2 {
+		mi.SwapErr = errors.New("/proc/meminfo 缺 SwapTotal 或 SwapFree")
 	}
-	avail, ok := m["MemAvailable"]
-	if !ok {
-		return 0, 0, errUnsupported("/proc/meminfo 無 MemAvailable")
-	}
-	return total, avail, nil
+	return mi, nil
 }
 
 func (s linuxSampler) disk(path string) (diskStat, error) { return s.statfs(path) }
@@ -234,48 +230,21 @@ func (s linuxSampler) procStat() (procStat, error) {
 	return st, nil
 }
 
-// fileHandles 取 /proc/sys/fs/file-nr 第 1 欄（已配置的檔案描述子）與 file-max
+// fileHandles 讀一次 /proc/sys/fs/file-nr：第 1 欄為已配置的檔案描述子，第 3 欄為上限（核心保證同 file-max）
 func (s linuxSampler) fileHandles() (uint64, uint64, error) {
-	open, err := s.firstUint("proc/sys/fs/file-nr")
+	raw, err := s.readProc("sys/fs/file-nr")
 	if err != nil {
 		return 0, 0, err
-	}
-	limit, err := s.firstUint("proc/sys/fs/file-max")
-	if err != nil {
-		return 0, 0, err
-	}
-	return open, limit, nil
-}
-
-// firstUint 讀來源檔並取第一欄十進位整數
-func (s linuxSampler) firstUint(name string) (uint64, error) {
-	raw, err := s.read(name)
-	if err != nil {
-		return 0, err
 	}
 	f := strings.Fields(string(raw))
-	if len(f) < 1 {
-		return 0, errors.New("/" + name + " 格式不符")
+	if len(f) < 3 {
+		return 0, 0, errors.New("/proc/sys/fs/file-nr 格式不符")
 	}
-	v, err := strconv.ParseUint(f[0], 10, 64)
+	v, err := osParseUints([]string{f[0], f[2]})
 	if err != nil {
-		return 0, errors.New("/" + name + " 格式不符")
+		return 0, 0, errors.New("/proc/sys/fs/file-nr 格式不符")
 	}
-	return v, nil
-}
-
-// swap 取 /proc/meminfo 的 SwapTotal、SwapFree（bytes）
-func (s linuxSampler) swap() (uint64, uint64, error) {
-	m, err := s.meminfo("SwapTotal", "SwapFree")
-	if err != nil {
-		return 0, 0, err
-	}
-	total, ok1 := m["SwapTotal"]
-	free, ok2 := m["SwapFree"]
-	if !ok1 || !ok2 {
-		return 0, 0, errors.New("/proc/meminfo 缺 SwapTotal 或 SwapFree")
-	}
-	return total, free, nil
+	return v[0], v[1], nil
 }
 
 // cpuCount 加總 /sys/devices/system/cpu/online 的各區間，格式如 0-3,6

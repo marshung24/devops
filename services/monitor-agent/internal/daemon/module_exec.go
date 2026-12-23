@@ -66,13 +66,7 @@ func CallModule(ctx context.Context, clk Clock, reg Collector, r *Round) ModuleR
 	return res
 }
 
-// moduleRequest 組出 D01-IF06 Request：params 經 PluginParams 換出 secret 內容；能力目錄語意欄為 item 時才帶 Declared
+// moduleRequest 組出 D01-IF06 Request：params 經 PluginParams 換出 secret 內容
 func moduleRequest(it config.Item, gen uint64) plugin.Request {
-	req := plugin.Request{
-		ItemID: it.ID, Generation: gen, Module: it.Module, Capability: it.Capability, Params: it.PluginParams(),
-	}
-	if c, ok := plugin.CatalogLookup(it.Module, it.Capability); ok && c.ValueType == plugin.ItemDeclared {
-		req.Declared = &plugin.Declared{ValueType: it.ValueType, Kind: it.Kind, Unit: it.Unit, Window: it.Window}
-	}
-	return req
+	return plugin.Request{ItemID: it.ID, Generation: gen, Module: it.Module, Capability: it.Capability, Params: it.PluginParams()}
 }

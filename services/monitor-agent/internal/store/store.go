@@ -43,7 +43,7 @@ type Result struct {
 	Status       string    // 執行狀態代碼
 	SkipReason   string    // 僅 skipped 有值，其餘為空字串
 	DurationMS   *int64    // 實際執行者必填；skipped 為 nil
-	Value        *string   // 僅 success 有值；字串字面原樣保存
+	Values       *string   // 僅 success、partial 有值；逐欄值的 JSON 物件原文，暫存不解析
 	ErrorSummary *string
 }
 

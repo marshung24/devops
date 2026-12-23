@@ -68,7 +68,7 @@ var machLoad = func() (*machAPI, error) {
 	return &m, nil
 }
 
-// newOSSampler 在模組建立時解析一次 Mach 函式；失敗時保留原因，cpu 與 mem_available 類能力回 unsupported
+// newOSSampler 在模組建立時解析一次 Mach 函式；失敗時保留原因，cpu_usage 與記憶體可用量回 unsupported
 func newOSSampler() osSampler {
 	m, err := machLoad()
 	if err != nil {
@@ -79,7 +79,7 @@ func newOSSampler() osSampler {
 
 // darwinSampler：mach 為 nil 時 machErr 為不支援原因
 type darwinSampler struct {
-	linuxOnlyMethods // 只支援 Linux 的方法；註冊表在 macOS 先擋下，不會呼叫到
+	linuxOnlyMethods // 只支援 Linux 的方法；註冊表在 macOS 先擋下或覆寫，不會用到
 	mach             *machAPI
 	machErr          error
 }
@@ -100,32 +100,36 @@ func (s darwinSampler) cpu() (cpuSample, error) {
 	return macCPUSample(t), nil
 }
 
-func (s darwinSampler) memTotal() (uint64, error) { return unix.SysctlUint64("hw.memsize") }
-
-// memAvailable 取 hw.memsize 與 HOST_VM_INFO64 的 free＋inactive 頁 × hw.pagesize
-func (s darwinSampler) memAvailable() (uint64, uint64, error) {
-	if s.mach == nil {
-		return 0, 0, s.machErr
-	}
-	total, err := s.memTotal()
+// memory 取 hw.memsize 為總量，HOST_VM_INFO64 的 free＋inactive 頁 × hw.pagesize 為可用量；swap 只支援 Linux
+func (s darwinSampler) memory() (memInfo, error) {
+	total, err := unix.SysctlUint64("hw.memsize")
 	if err != nil {
-		return 0, 0, err
+		return memInfo{}, err
+	}
+	mi := memInfo{Total: total, SwapErr: errLinuxOnly}
+	mi.Avail, mi.AvailErr = s.memAvailable()
+	return mi, nil
+}
+
+// memAvailable 取 HOST_VM_INFO64 的 free＋inactive 頁 × hw.pagesize；Mach 函式解析失敗時回不支援原因
+func (s darwinSampler) memAvailable() (uint64, error) {
+	if s.mach == nil {
+		return 0, s.machErr
 	}
 	raw, err := unix.SysctlRaw("hw.pagesize")
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	pagesize, err := macSysctlUint(raw)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	var vm [macVMInfo64Count]uint32
 	n := uint32(len(vm))
 	if kr := s.mach.hostStatistics64(s.mach.host, machHostVMInfo64, unsafe.Pointer(&vm), &n); kr != 0 {
-		return 0, 0, errors.New("host_statistics64 回 kern_return " + strconv.Itoa(int(kr)))
+		return 0, errors.New("host_statistics64 回 kern_return " + strconv.Itoa(int(kr)))
 	}
-	avail, err := macMemAvailable(vm[:], n, pagesize)
-	return total, avail, err
+	return macMemAvailable(vm[:], n, pagesize)
 }
 
 // disk 呼叫 statfs(2)；macOS 的 f_blocks 等以 f_bsize 為單位

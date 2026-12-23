@@ -15,6 +15,7 @@ const (
 	CodeUnavailable        Code = "store_unavailable"    // 無法開啟或建立檔案；磁碟滿、唯讀、IO 錯誤
 	CodeCorrupt            Code = "store_corrupt"        // SQLite 回報損毀，或 stream 列不存在；不自動重建
 	CodeSchemaTooNew       Code = "schema_too_new"       // 檔案版本高於程式支援；拒開且不動檔
+	CodeSchemaTooOld       Code = "schema_too_old"       // 檔案版本早於起始版、不提供遷移；拒開且不動檔
 	CodeMigrationFailed    Code = "migration_failed"     // 遷移步驟失敗；檔案停在原版本
 	CodeCanceled           Code = "canceled"             // ctx 在 COMMIT 前取消或到期
 	CodeDefinitionConflict Code = "definition_conflict"  // 同版本同項目已存不同內容

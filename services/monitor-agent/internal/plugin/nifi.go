@@ -27,21 +27,21 @@ const (
 	ReasonRepositoryNotFound  = "repository_not_found"
 )
 
-// nifiPGFields 是 pg_* 能力在 process-group 回應中的 JSON pointer
+// nifiPGFields 是 pg_status 各欄在 process-group 回應中的 JSON pointer
 var nifiPGFields = map[string]string{
-	"pg_running_count":  "/runningCount",
-	"pg_stopped_count":  "/stoppedCount",
-	"pg_invalid_count":  "/invalidCount",
-	"pg_disabled_count": "/disabledCount",
-	"pg_queued_count":   "/status/aggregateSnapshot/flowFilesQueued",
-	"pg_queued_bytes":   "/status/aggregateSnapshot/bytesQueued",
+	"running_count":  "/runningCount",
+	"stopped_count":  "/stoppedCount",
+	"invalid_count":  "/invalidCount",
+	"disabled_count": "/disabledCount",
+	"queued_count":   "/status/aggregateSnapshot/flowFilesQueued",
+	"queued_bytes":   "/status/aggregateSnapshot/bytesQueued",
 }
 
-// nifiRepoFields 是 repo_* 能力在 repository 用量物件中的欄位
+// nifiRepoFields 是 repo_usage 各欄在 repository 用量物件中的欄位
 var nifiRepoFields = map[string]string{
-	"repo_used_bytes":  "usedSpaceBytes",
-	"repo_free_bytes":  "freeSpaceBytes",
-	"repo_total_bytes": "totalSpaceBytes",
+	"used_bytes":  "usedSpaceBytes",
+	"free_bytes":  "freeSpaceBytes",
+	"total_bytes": "totalSpaceBytes",
 }
 
 // nifiRepoKeys 是 repository 參數值對應的 aggregateSnapshot 鍵；flowfile 為單一物件，其餘為集合
@@ -84,22 +84,23 @@ type nifiError struct{ reason, msg string }
 
 func (e *nifiError) Error() string { return e.reason + ": " + e.msg }
 
-// Collect 依能力取 PG 或 system-diagnostics 回應並取值；參數已由 Validate 檢查
+// Collect 依能力送一次 GET 取 PG 或 system-diagnostics 回應，再逐欄取值；參數已由 Validate 檢查
 func (m *nifiModule) Collect(ctx context.Context, req Request) Outcome {
 	var out Outcome
 	var err error
-	if ptr, ok := nifiPGFields[req.Capability]; ok {
+	switch req.Capability {
+	case "pg_status":
 		pgID, _ := req.Params["pg_id"].(string)
 		var doc json.RawMessage
 		if doc, err = m.get(ctx, req.Params, "/process-groups/"+url.PathEscape(pgID)); err == nil {
-			out = nifiNumber(doc, ptr)
+			out = nifiNumbers(doc, nifiPGFields)
 		}
-	} else if field, ok := nifiRepoFields[req.Capability]; ok {
+	case "repo_usage":
 		var doc json.RawMessage
 		if doc, err = m.get(ctx, req.Params, "/system-diagnostics"); err == nil {
-			out = nifiRepoValue(doc, req.Params, field)
+			out = nifiRepoUsage(doc, req.Params)
 		}
-	} else {
+	default:
 		return Fail(KindError, ReasonUnknownCapability, "nifi 模組無此能力")
 	}
 
@@ -238,26 +239,35 @@ func nifiGet(ctx context.Context, client *http.Client, rawURL, token string) (in
 	return resp.StatusCode, body, nil
 }
 
-// nifiNumber 取 ptr 處的 JSON 數字原字面；不存在或非數字回 field_missing
-func nifiNumber(doc json.RawMessage, ptr string) Outcome {
-	raw, ok := jsonPointer(doc, ptr)
-	if raw = bytes.TrimSpace(raw); !ok || !jsonNumber(raw) {
-		return Fail(KindError, ReasonFieldMissing, ptr+" 不存在或不是數字")
+// nifiNumbers 依各欄的 JSON pointer 取數字原字面；不存在或非數字的欄記 field_missing
+func nifiNumbers(doc json.RawMessage, ptrs map[string]string) Outcome {
+	out := make(map[string]FieldResult, len(ptrs))
+	for name, ptr := range ptrs {
+		raw, ok := jsonPointer(doc, ptr)
+		if raw = bytes.TrimSpace(raw); !ok || !jsonNumber(raw) {
+			out[name] = FieldFail(KindError, ReasonFieldMissing, ptr+" 不存在或不是數字")
+			continue
+		}
+		out[name] = FieldValue(string(raw))
 	}
-	return Value(string(raw))
+	return Fields(out)
 }
 
-// nifiRepoValue 從 system-diagnostics 取 repository 用量的 field。
+// nifiRepoUsage 從 system-diagnostics 選出 repository 用量物件後逐欄取值；選不到時整次失敗。
 // flowfile 為單一物件；content、provenance 依 identifier 選集合中相符者，未給時集合須恰一筆
-func nifiRepoValue(doc json.RawMessage, p map[string]any, field string) Outcome {
+func nifiRepoUsage(doc json.RawMessage, p map[string]any) Outcome {
 	repo, _ := p["repository"].(string)
 	ptr := "/systemDiagnostics/aggregateSnapshot/" + nifiRepoKeys[repo]
 	raw, ok := jsonPointer(doc, ptr)
 	if !ok {
 		return Fail(KindError, ReasonFieldMissing, ptr+" 不存在")
 	}
+	ptrs := make(map[string]string, len(nifiRepoFields))
+	for name, field := range nifiRepoFields {
+		ptrs[name] = "/" + field
+	}
 	if repo == "flowfile" {
-		return nifiNumber(raw, "/"+field)
+		return nifiNumbers(raw, ptrs)
 	}
 
 	var usages []json.RawMessage
@@ -278,7 +288,7 @@ func nifiRepoValue(doc json.RawMessage, p map[string]any, field string) Outcome 
 	case len(hit) > 1:
 		return Fail(KindError, ReasonRepositoryAmbiguous, fmt.Sprintf("%s repository 有 %d 筆，需以 identifier 指定", repo, len(hit)))
 	}
-	return nifiNumber(hit[0], "/"+field)
+	return nifiNumbers(hit[0], ptrs)
 }
 
 // validateNiFi 實作 nifi 模組的參數驗證：目錄通用檢查通過後，再檢查各參數限制；不做 I/O

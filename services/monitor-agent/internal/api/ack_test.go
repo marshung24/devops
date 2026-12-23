@@ -37,11 +37,11 @@ func fillStore(t *testing.T, d *store.DB, n int) {
 	if err := d.SaveDefinitions(ctx, "v1", []store.DefinitionItem{{ItemID: "a", Body: []byte(`{"a":1}`)}}); err != nil {
 		t.Fatal(err)
 	}
-	dur, val := int64(3), "42"
+	dur, val := int64(3), `{"value":{"status":"success","value":"42"}}`
 	for i := range n {
 		at := ackT0.Add(time.Duration(i) * time.Second)
 		r := store.Result{ItemID: "a", DefVersion: "v1", SlotAt: at, ObservedAt: at,
-			Status: store.StatusSuccess, DurationMS: &dur, Value: &val}
+			Status: store.StatusSuccess, DurationMS: &dur, Values: &val}
 		if _, err := d.Append(ctx, r); err != nil {
 			t.Fatal(err)
 		}

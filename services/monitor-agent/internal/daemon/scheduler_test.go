@@ -15,7 +15,7 @@ import (
 var t0 = time.Date(2026, 1, 1, 10, 0, 30, 0, time.UTC) // 整分鐘後 30 秒
 
 // start 以 snap 建立並啟動排程器，等全部迴圈進入睡眠
-func start(t *testing.T, clk *FakeClock, st *recStore, ex *fakeExec, reg *fakeReg, maxConc int, snap *config.Snapshot) *Scheduler {
+func start(t *testing.T, clk *FakeClock, st *recStore, ex Executor, reg *fakeReg, maxConc int, snap *config.Snapshot) *Scheduler {
 	t.Helper()
 	s := New(clk, st, reg, ex, maxConc)
 	apply(t, s, clk, snap)
@@ -30,6 +30,16 @@ func apply(t *testing.T, s *Scheduler, clk *FakeClock, snap *config.Snapshot) {
 	}
 	s.Apply(snap)
 	waitFor(t, "loops sleeping", func() bool { return clk.Waiters() == len(snap.Items) })
+}
+
+// applyWait 模擬 reload：SwitchTo 成功後 Apply，等 sleepers 個等待者（迴圈加排隊輪次的逾期計時）進入睡眠
+func applyWait(t *testing.T, s *Scheduler, clk *FakeClock, snap *config.Snapshot, sleepers int) {
+	t.Helper()
+	if err := s.SwitchTo(context.Background(), snap); err != nil {
+		t.Fatal(err)
+	}
+	s.Apply(snap)
+	waitFor(t, "sleepers", func() bool { return clk.Waiters() == sleepers })
 }
 
 // T01-TC35：格點是週期的整數倍且嚴格晚於現在，程序停頓時跳格不補跑
@@ -113,7 +123,7 @@ func TestTC35_SlotsAndStall(t *testing.T) {
 	}
 }
 
-// T01-TC36：上一輪未結束優先於並行額滿，額滿不排隊，執行資格跨 reload 保留
+// T01-TC36：上一輪未結束記 previous_running，額滿者排隊、名額收回即出隊；執行資格跨 reload 保留
 func TestTC36_GateOrder(t *testing.T) {
 	clk := NewFakeClock(t0)
 	st := &recStore{}
@@ -127,34 +137,28 @@ func TestTC36_GateOrder(t *testing.T) {
 	<-ex.entered
 	apply(t, s, clk, snapOf("v2", "a", 1, "b", 1))
 
-	// 步驟 1～2：a 記 previous_running，b 記 concurrency_full
+	// 步驟 2：a 記 previous_running，b 進隊列不記略過
 	clk.Advance(time.Minute)
-	waitFor(t, "two skips", func() bool { return len(st.of("skip")) == 2 })
-	assertSkips(t, st.of("skip"), map[string]string{"a": store.SkipPreviousRunning, "b": store.SkipConcurrencyFull})
+	waitFor(t, "a skipped, b queued", func() bool { return len(st.of("skip")) == 1 && clk.Waiters() == 3 })
+	assertSkips(t, st.of("skip"), map[string]string{"a": store.SkipPreviousRunning})
 
-	// 步驟 3：a 仍卡住時只改 a 的參數並 reload，執行資格跨 reload 保留
-	waitFor(t, "loops sleeping", func() bool { return clk.Waiters() == 2 })
-	apply(t, s, clk, snapOf("v3", "a", 1, "b", 1))
+	// 步驟 3：a 仍卡住時只改 a 的參數並 reload，執行資格跨 reload 保留；b 的 v2 輪次到期逾期，v3 輪次重新入列
+	applyWait(t, s, clk, snapOf("v3", "a", 1, "b", 1), 3)
 	clk.Advance(time.Minute)
-	waitFor(t, "four skips", func() bool { return len(st.of("skip")) == 4 })
-	skips := st.of("skip")[2:]
-	assertSkips(t, skips, map[string]string{"a": store.SkipPreviousRunning, "b": store.SkipConcurrencyFull})
+	waitFor(t, "three skips", func() bool { return len(st.of("skip")) == 3 })
+	skips := st.of("skip")[1:]
+	assertSkips(t, skips, map[string]string{"a": store.SkipPreviousRunning, "b": store.SkipQueueExpired})
 	for _, e := range skips {
-		if e.Version != "v3" {
-			t.Fatalf("skip after reload references %s, want v3", e.Version)
+		if want := map[string]string{"a": "v3", "b": "v2"}[e.ItemID]; e.Version != want {
+			t.Fatalf("%s skip references %s, want %s", e.ItemID, e.Version, want)
 		}
 	}
 
-	// 步驟 4：放行 a，名額收回後到 b 下一格點前沒有 b 的執行（額滿不排隊）
-	waitFor(t, "loops sleeping", func() bool { return clk.Waiters() == 2 })
+	// 步驟 4：放行 a，名額收回後 b 的 v3 輪次隨即出隊，不等下一格點
 	close(ex.release)
-	waitFor(t, "slot released", func() bool { return len(st.of("append")) == 1 && len(s.sem) == 0 })
-	clk.Advance(59 * time.Second)
-	time.Sleep(10 * time.Millisecond)
-	for _, e := range st.of("append") {
-		if e.ItemID == "b" {
-			t.Fatalf("b executed before its next slot")
-		}
+	waitFor(t, "b executed", func() bool { return len(st.of("append")) == 2 && len(s.sem) == 0 })
+	if b := st.of("append")[1]; b.ItemID != "b" || b.Version != "v3" || !b.SlotAt.Equal(t0.Add(150*time.Second)) {
+		t.Fatalf("b append = %+v", b)
 	}
 }
 

@@ -82,9 +82,9 @@ func TestTC42_Freshness(t *testing.T) {
 
 	// 步驟 2：在 t 記一次成功，之後只記逾時；t＋150 秒為 fresh，t＋151 秒為 stale
 	ctx := context.Background()
-	v := "1"
+	v := "{}"
 	tt := clk.Now()
-	rs.Append(ctx, store.Result{ItemID: "a", ObservedAt: tt, Status: store.StatusSuccess, Value: &v, DurationMS: new(int64)})
+	rs.Append(ctx, store.Result{ItemID: "a", ObservedAt: tt, Status: store.StatusSuccess, Values: &v, DurationMS: new(int64)})
 	clk.Advance(60 * time.Second)
 	rs.Append(ctx, store.Result{ItemID: "a", ObservedAt: clk.Now(), Status: store.StatusTimeout, DurationMS: new(int64)})
 	clk.Advance(90 * time.Second)
@@ -123,18 +123,18 @@ func TestHealthStats(t *testing.T) {
 	next := &appendStore{errs: []error{nil, nil, nil, nil, nil, &store.Error{Code: store.CodeCanceled}, &store.Error{Code: store.CodeUnavailable}}}
 	rs := h.Results(next)
 	ms := func(n int64) *int64 { return &n }
-	v := "1"
+	v := "{}"
 	ctx := context.Background()
 	at := func(sec int) time.Time { return t0.Add(time.Duration(sec) * time.Second) }
 	for _, r := range []store.Result{
-		{ItemID: "a", ObservedAt: at(1), Status: store.StatusSuccess, Value: &v, DurationMS: ms(10)},
+		{ItemID: "a", ObservedAt: at(1), Status: store.StatusSuccess, Values: &v, DurationMS: ms(10)},
 		{ItemID: "a", ObservedAt: at(2), Status: store.StatusTimeout, DurationMS: ms(30)},
 		{ItemID: "a", ObservedAt: at(3), Status: store.StatusUnsupported, DurationMS: ms(5)},
 		{ItemID: "a", ObservedAt: at(4), Status: store.StatusSkipped, SkipReason: store.SkipPreviousRunning},
 		{ItemID: "sc", ObservedAt: at(5), Status: store.StatusNonzeroExit, DurationMS: ms(7)},
-		{ItemID: "sc", ObservedAt: at(6), Status: store.StatusSuccess, Value: &v, DurationMS: ms(99)}, // canceled：不計
-		{ItemID: "sc", ObservedAt: at(7), Status: store.StatusModuleError, DurationMS: ms(3)},         // 寫入失敗仍計
-		{ItemID: "gone", ObservedAt: at(8), Status: store.StatusSuccess, Value: &v, DurationMS: ms(1)},
+		{ItemID: "sc", ObservedAt: at(6), Status: store.StatusSuccess, Values: &v, DurationMS: ms(99)}, // canceled：不計
+		{ItemID: "sc", ObservedAt: at(7), Status: store.StatusModuleError, DurationMS: ms(3)},          // 寫入失敗仍計
+		{ItemID: "gone", ObservedAt: at(8), Status: store.StatusSuccess, Values: &v, DurationMS: ms(1)},
 	} {
 		rs.Append(ctx, r)
 	}

@@ -30,7 +30,7 @@ max_age_hours = 1
 id = "web.health"
 interval_minutes = 5
 module = "http"
-capability = "status_code"
+capability = "response"
 params = { url = "https://wan.example.com/health", headers = { Authorization = { secret_file = "secrets/s" } } }
 
 [[item]]
@@ -89,7 +89,7 @@ func TestTC44LoadAllErrorsAndRestart(t *testing.T) {
 		t.Fatal("snapshot returned with errors")
 	}
 	want := []string{
-		CodeInvalidType + "@item.interval_minutes", CodeMissingField + "@item.window", CodeSemanticMismatch + "@item.unit",
+		CodeInvalidType + "@item.interval_minutes", CodeMissingField + "@item.value_type", CodeSemanticMismatch + "@item.unit",
 		CodeFieldNotApplicable + "@item.kind", CodeSecretRequired + "@item.params.password",
 		CodeInvalidValue + "@item.env.MONITOR_AGENT_X", CodeInvalidParams + "@item.params.path",
 	}
@@ -138,9 +138,9 @@ func TestLoadSnapshot(t *testing.T) {
 		t.Errorf("collector = %+v", c)
 	}
 
-	// 項目：module 語意欄取目錄值；交模組的 params 中 secret 為字串內容，快照本身的字串化不含內容
+	// 項目：多欄能力的項目層語意欄為空；交模組的 params 中 secret 為字串內容，快照本身的字串化不含內容
 	web, temp := snap.Items[0], snap.Items[1]
-	if web.ValueType != "number" || web.Kind != "gauge" || web.Unit != "1" || web.Window != "instant" {
+	if web.ValueType+web.Kind+web.Unit+web.Window != "" {
 		t.Errorf("web semantics = %+v", web)
 	}
 	h := web.PluginParams()["headers"].(map[string]any)
@@ -241,6 +241,18 @@ capability = "nosuch"
 		"item.capability": CodeUnknownCapability,
 	}
 	if !reflect.DeepEqual(got, want) {
+		t.Errorf("errors = %v", errs)
+	}
+}
+
+// json_fields 定義欄位語意、原樣進有效定義：任何位置填 secret 引用都記 invalid_params，即使內容合法
+func TestLoadJSONFieldsRejectSecret(t *testing.T) {
+	dir := loadDir(t)
+	writeFile(t, dir, "secrets/vt", "number", 0o600)
+	body := strings.Replace(validConfig, `params = { url = "https://wan.example.com/health",`,
+		`params = { json_fields = { n = { pointer = "/n", value_type = { secret_file = "secrets/vt" }, kind = "gauge", unit = "1" } }, url = "https://wan.example.com/health",`, 1)
+	_, errs := Load(fakeOwners{}.trust(), writeConfig(t, dir, body), ModeStartup, nil)
+	if len(errs) != 1 || errs[0].Code != CodeInvalidParams || errs[0].Key != "item.params.json_fields" {
 		t.Errorf("errors = %v", errs)
 	}
 }

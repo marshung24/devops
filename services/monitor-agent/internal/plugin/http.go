@@ -1,6 +1,6 @@
 package plugin
 
-// http 模組（D01-FL19）：對 url 送一次 GET，三能力共用同一份回應取狀態碼、關鍵字或 JSON 值。
+// http 模組（D01-FL19、D03-IF06）：response 能力對 url 送一次 GET，同一份回應取狀態碼、關鍵字與具名 JSON 欄。
 // 用戶端建立與 TLS 設定（newHTTPClient）供同套件的 nifi 模組共用。
 
 import (
@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -23,7 +24,9 @@ import (
 const (
 	ReasonHTTPRequestFailed   = "http_request_failed"
 	ReasonBodyTooLarge        = "body_too_large"
-	ReasonJSONParseFailed     = "json_parse_failed"
+	ReasonBodyReadFailed      = "body_read_failed"  // 已取得回應，本文讀取中斷
+	ReasonJSONInvalid         = "json_invalid"      // http.response：本文不是 JSON
+	ReasonJSONParseFailed     = "json_parse_failed" // nifi：回應不是 JSON
 	ReasonJSONPointerNotFound = "json_pointer_not_found"
 	ReasonTypeMismatch        = "type_mismatch"
 )
@@ -70,12 +73,13 @@ type httpModule struct{}
 
 func (httpModule) Close() {}
 
-// Collect 送一次 GET 後依能力取值；參數已由 Validate 檢查
+// Collect 送一次 GET 後逐欄取值；參數已由 Validate 檢查。連線失敗整次失敗；取得回應後 status_code 必有值，
+// 其餘欄各自判定：本文讀取中斷為 body_read_failed、超過上限為 body_too_large，本文非 JSON 時 JSON 欄為 json_invalid
 func (httpModule) Collect(ctx context.Context, req Request) Outcome {
-	p := req.Params
-	if req.Capability == "json_value" && req.Declared == nil {
-		return Fail(KindError, ReasonInvalidParams, "json_value 缺項目宣告的 value_type")
+	if req.Capability != "response" {
+		return Fail(KindError, ReasonUnknownCapability, "http 模組無此能力")
 	}
+	p := req.Params
 	resp, err := httpFetch(ctx, p)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -84,37 +88,46 @@ func (httpModule) Collect(ctx context.Context, req Request) Outcome {
 		return Fail(KindError, ReasonHTTPRequestFailed, err.Error())
 	}
 
-	switch req.Capability {
-	case "status_code":
-		return Value(strconv.Itoa(resp.status))
-	case "body_contains":
-		// 前 1 MiB 找到即為真；找不到且有截斷時無法判定
-		kw, _ := p["keyword"].(string)
-		if bytes.Contains(resp.body, []byte(kw)) {
-			return Value("true")
-		}
-		if resp.tooLarge {
-			return Fail(KindError, ReasonBodyTooLarge, "前 1 MiB 不含關鍵字且本文超過上限")
-		}
-		return Value("false")
-	case "json_value":
-		if resp.tooLarge {
-			return Fail(KindError, ReasonBodyTooLarge, "本文超過 1 MiB")
-		}
-		ptr, _ := p["json_pointer"].(string)
-		return jsonValue(resp.body, ptr, req.Declared.ValueType)
+	out := map[string]FieldResult{"status_code": FieldValue(strconv.Itoa(resp.status))}
+	bodyFail := FieldFail(KindError, ReasonBodyTooLarge, "本文超過 1 MiB") // 本文不可用時依賴本文的欄共用此結果
+	if resp.readErr != nil {
+		bodyFail = FieldFail(KindError, ReasonBodyReadFailed, resp.readErr.Error())
 	}
-	return Fail(KindError, ReasonUnknownCapability, "http 模組無此能力")
+	bodyBad := resp.tooLarge || resp.readErr != nil
+	if kw, ok := p["keyword"].(string); ok {
+		switch {
+		case bodyBad:
+			out["body_contains"] = bodyFail
+		default:
+			out["body_contains"] = FieldValue(strconv.FormatBool(bytes.Contains(resp.body, []byte(kw))))
+		}
+	}
+	fields := tableParam(p["json_fields"])
+	valid := !bodyBad && json.Valid(resp.body)
+	for name, spec := range fields {
+		switch {
+		case bodyBad:
+			out[name] = bodyFail
+		case !valid:
+			out[name] = FieldFail(KindError, ReasonJSONInvalid, "回應本文不是合法 JSON")
+		default:
+			ptr, _ := spec["pointer"].(string)
+			vt, _ := spec["value_type"].(string)
+			out[name] = jsonValue(resp.body, ptr, vt)
+		}
+	}
+	return Fields(out)
 }
 
-// httpResponse 是一次 GET 的結果；body 至多 httpBodyLimit bytes，tooLarge 表示本文超過上限
+// httpResponse 是一次 GET 的結果；body 至多 httpBodyLimit bytes，tooLarge 表示本文超過上限，readErr 表示本文讀取中斷
 type httpResponse struct {
 	status   int
 	body     []byte
 	tooLarge bool
+	readErr  error
 }
 
-// httpFetch 依參數送 GET 並讀本文；回傳的錯誤訊息不含 URL 與 header 值
+// httpFetch 依參數送 GET 並讀本文；取得回應前失敗才回 error，本文讀取失敗記在 readErr；錯誤訊息不含 URL 與 header 值
 func httpFetch(ctx context.Context, p map[string]any) (httpResponse, error) {
 	caFile, _ := p["ca_file"].(string)
 	skip, _ := p["tls_skip_verify"].(bool)
@@ -140,10 +153,14 @@ func httpFetch(ctx context.Context, p map[string]any) (httpResponse, error) {
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, httpBodyLimit+1))
-	if err != nil {
-		return httpResponse{}, fmt.Errorf("讀本文: %w", err)
-	}
 	out := httpResponse{status: resp.StatusCode, body: body}
+	if err != nil {
+		if ctx.Err() != nil {
+			return httpResponse{}, ctx.Err()
+		}
+		out.readErr = fmt.Errorf("讀本文: %w", err)
+		return out, nil
+	}
 	if len(body) > httpBodyLimit {
 		out.body, out.tooLarge = body[:httpBodyLimit], true
 	}
@@ -176,37 +193,32 @@ func stringMap(v any) map[string]string {
 	return nil
 }
 
-// jsonValue 依 json_pointer 取值，並依宣告的 value_type 產出字面：
-// bool←JSON 布林、number←JSON 數字原字面、text←JSON 字串內容、json←任意值原文；不符回 type_mismatch
-func jsonValue(body []byte, ptr, valueType string) Outcome {
-	if !json.Valid(body) {
-		return Fail(KindError, ReasonJSONParseFailed, "回應本文不是合法 JSON")
-	}
+// jsonValue 依 pointer 在已驗證的 JSON 取值，並依宣告的 value_type 產出字面：
+// bool←JSON 布林、number←JSON 數字原字面、text←JSON 字串內容、json←任意值原文；不存在為 json_pointer_not_found，不符為 type_mismatch
+func jsonValue(body []byte, ptr, valueType string) FieldResult {
 	raw, ok := jsonPointer(json.RawMessage(body), ptr)
 	if !ok {
-		return Fail(KindError, ReasonJSONPointerNotFound, "json_pointer 指到的值不存在")
+		return FieldFail(KindError, ReasonJSONPointerNotFound, "pointer 指到的值不存在")
 	}
 	raw = bytes.TrimSpace(raw)
-	mismatch := Fail(KindTypeMismatch, ReasonTypeMismatch, "JSON 值型別不符宣告的 "+valueType)
-
 	switch first := raw[0]; valueType {
 	case "bool":
 		if first == 't' || first == 'f' {
-			return Value(string(raw))
+			return FieldValue(string(raw))
 		}
 	case "number":
 		if jsonNumber(raw) {
-			return Value(string(raw))
+			return FieldValue(string(raw))
 		}
 	case "text":
 		var s string
 		if first == '"' && json.Unmarshal(raw, &s) == nil {
-			return Value(s)
+			return FieldValue(s)
 		}
 	case "json":
-		return Value(string(raw))
+		return FieldValue(string(raw))
 	}
-	return mismatch
+	return FieldFail(KindTypeMismatch, ReasonTypeMismatch, "JSON 值型別不符宣告的 "+valueType)
 }
 
 // jsonNumber 判斷已驗證的 JSON 值（已去空白）是否為數字
@@ -271,10 +283,65 @@ func validateHTTP(capability string, params map[string]any) []ParamError {
 	if kw, set := params["keyword"]; set && kw.(string) == "" {
 		add("keyword", "不得為空")
 	}
-	if ptr, set := params["json_pointer"]; set && !validJSONPointer(ptr.(string)) {
-		add("json_pointer", "須符合 RFC 6901")
+	for name, spec := range tableParam(params["json_fields"]) {
+		for _, reason := range jsonFieldErrors(name, spec) {
+			add("json_fields."+name, reason)
+		}
 	}
 	return errs
+}
+
+// jsonFieldNamePattern 是 json_fields 鍵（欄位名）的格式
+var jsonFieldNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// jsonFieldWindowPattern 是 window 的合法值，同項目層 window
+var jsonFieldWindowPattern = regexp.MustCompile(`^(instant|since_previous_sample|since_counter_reset|moving_average:[1-9][0-9]*)$`)
+
+// jsonFieldErrors 檢查 json_fields 的一個鍵：名稱格式與保留名、只收 pointer 與語意欄、
+// pointer 符合 RFC 6901，語意欄規則同 script 項目（value_type 必填；number 須 kind、unit，window 選填；其他型別三者不適用）
+func jsonFieldErrors(name string, spec map[string]any) []string {
+	var out []string
+	if !jsonFieldNamePattern.MatchString(name) || name == "status_code" || name == "body_contains" {
+		out = append(out, "欄位名須符合 ^[a-z][a-z0-9_]{0,31}$，且不得為 status_code、body_contains")
+	}
+	str := map[string]string{}
+	for k, v := range spec {
+		s, ok := v.(string)
+		switch k {
+		case "pointer", "value_type", "kind", "unit", "window":
+			if !ok {
+				out = append(out, k+" 須為字串")
+			}
+			str[k] = s
+		default:
+			out = append(out, "不認得的鍵 "+k)
+		}
+	}
+	if _, ok := spec["pointer"]; !ok || !validJSONPointer(str["pointer"]) {
+		out = append(out, "pointer 必填且須符合 RFC 6901")
+	}
+	_, hasKind := spec["kind"]
+	_, hasUnit := spec["unit"]
+	_, hasWindow := spec["window"]
+	switch str["value_type"] {
+	case "number":
+		if k := str["kind"]; k != "gauge" && k != "counter" {
+			out = append(out, "value_type 為 number 時 kind 必填，須為 gauge 或 counter")
+		}
+		if str["unit"] == "" {
+			out = append(out, "value_type 為 number 時 unit 必填")
+		}
+		if hasWindow && !jsonFieldWindowPattern.MatchString(str["window"]) {
+			out = append(out, "window 不合法")
+		}
+	case "bool", "text", "json":
+		if hasKind || hasUnit || hasWindow {
+			out = append(out, "kind、unit、window 只適用 value_type number")
+		}
+	default:
+		out = append(out, "value_type 必填，須為 bool、number、text 或 json")
+	}
+	return out
 }
 
 // validJSONPointer 依 RFC 6901：空字串或以 "/" 開頭，"~" 後只能接 0 或 1

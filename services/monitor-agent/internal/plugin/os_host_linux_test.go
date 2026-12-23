@@ -56,14 +56,16 @@ func collectVia(r *Registry, full string, params map[string]any) Outcome {
 	return r.Collect(context.Background(), Request{ItemID: full, Module: module, Capability: capability, Params: params})
 }
 
-// assertSemantics 依 D02-IF02〈語意簡記〉核對目錄語意欄：C＝counter、since_counter_reset；G＝gauge、instant
-func assertSemantics(t *testing.T, full, vt, kind, unit string) {
+// assertSemantics 依 D02-IF02〈語意簡記〉核對目錄語意欄：C＝counter、since_counter_reset；G＝gauge、instant。
+// full 為 <module>.<capability>，field 為欄位名
+func assertSemantics(t *testing.T, full, field, vt, kind, unit string) {
 	t.Helper()
 	module, capability, _ := strings.Cut(full, ".")
-	c, ok := CatalogLookup(module, capability)
+	fs, ok := ItemFields(module, capability, nil)
 	window := map[string]string{"counter": "since_counter_reset", "gauge": "instant", "": ""}[kind]
-	if !ok || c.ValueType != vt || c.Kind != kind || c.Unit != unit || c.Window != window {
-		t.Errorf("%s 語意 = %s/%s/%s/%s, want %s/%s/%s/%s", full, c.ValueType, c.Kind, c.Unit, c.Window, vt, kind, unit, window)
+	f := fs[field]
+	if !ok || f != (FieldSem{vt, kind, unit, window}) {
+		t.Errorf("%s.%s 語意 = %+v, want %s/%s/%s/%s", full, field, f, vt, kind, unit, window)
 	}
 }
 
@@ -73,42 +75,53 @@ func TestTC10HostCapabilities(t *testing.T) {
 	r := fixtureRegistry(host, filepath.Join(host, "proc/mounts"))
 
 	// 1. 手算預期值與語意欄
+	ticks := map[string]string{"interrupts": "12345", "context_switches": "678"}
 	for i, mode := range cpuModes {
-		want := []string{"10", "20", "30", "40", "50", "60", "70", "80", "90", "100", "360"}[i]
-		if got := collectVia(r, "os.cpu_ticks", map[string]any{"mode": mode}); got != Value(want) {
-			t.Errorf("cpu_ticks %s = %+v, want %s", mode, got, want)
-		}
+		ticks[mode] = []string{"10", "20", "30", "40", "50", "60", "70", "80", "90", "100", "360"}[i]
+		assertSemantics(t, "os.cpu_stats", mode, "number", "counter", "ticks")
 	}
-	want := []struct{ full, value, vt, kind, unit string }{
-		{"os.interrupts", "12345", "number", "counter", "1"},
-		{"os.context_switches", "678", "number", "counter", "1"},
-		{"os.fd_open", "1024", "number", "gauge", "1"},
-		{"os.fd_max", "65536", "number", "gauge", "1"},
-		{"os.swap_total_bytes", "2097152", "number", "gauge", "bytes"},
-		{"os.swap_free_bytes", "1048576", "number", "gauge", "bytes"},
+	wantFields(t, "cpu_stats", collectVia(r, "os.cpu_stats", nil), ticks, nil)
+	assertSemantics(t, "os.cpu_stats", "interrupts", "number", "counter", "1")
+	assertSemantics(t, "os.cpu_stats", "context_switches", "number", "counter", "1")
+	wantFields(t, "file_handles", collectVia(r, "os.file_handles", nil), map[string]string{"open": "1024", "max": "65536"}, nil)
+	wantFields(t, "uname", collectVia(r, "os.uname", nil),
+		map[string]string{"uname": "Linux h1 6.8.0 #1 SMP x86_64", "arch": "x86_64", "hostname": "h1"}, nil)
+	wantFields(t, "process.counts", collectVia(r, "process.counts", nil), map[string]string{"count": "3", "running_count": "1"}, nil)
+	if got := collectVia(r, "os.memory", nil); vals(got)["swap_total_bytes"] != "2097152" || vals(got)["swap_free_bytes"] != "1048576" {
+		t.Errorf("memory swap = %+v", got)
+	}
+	sem := []struct{ full, field, vt, kind, unit string }{
+		{"os.file_handles", "open", "number", "gauge", "1"},
+		{"os.file_handles", "max", "number", "gauge", "1"},
+		{"os.memory", "swap_total_bytes", "number", "gauge", "bytes"},
+		{"os.memory", "swap_free_bytes", "number", "gauge", "bytes"},
+		{"os.uname", "uname", "text", "", ""},
+		{"os.uname", "arch", "text", "", ""},
+		{"os.uname", "hostname", "text", "", ""},
+		{"process.counts", "count", "number", "gauge", "1"},
+		{"process.counts", "running_count", "number", "gauge", "1"},
+	}
+	for _, w := range sem {
+		assertSemantics(t, w.full, w.field, w.vt, w.kind, w.unit)
+	}
+	single := []struct{ full, value, vt, kind, unit string }{
 		{"os.cpu_count", "5", "number", "gauge", "1"},
 		{"os.os_release", `Deb "12"`, "text", "", ""},
-		{"os.uname", "Linux h1 6.8.0 #1 SMP x86_64", "text", "", ""},
-		{"os.arch", "x86_64", "text", "", ""},
-		{"os.hostname", "h1", "text", "", ""},
 		{"process.max", "4194304", "number", "gauge", "1"},
-		{"process.count", "3", "number", "gauge", "1"},
-		{"process.running_count", "1", "number", "gauge", "1"},
 	}
-	for _, w := range want {
-		if got := collectVia(r, w.full, nil); got != Value(w.value) {
+	for _, w := range single {
+		if got := collectVia(r, w.full, nil); !sameOutcome(got, Value(w.value)) {
 			t.Errorf("%s = %+v, want %s", w.full, got, w.value)
 		}
-		assertSemantics(t, w.full, w.vt, w.kind, w.unit)
+		assertSemantics(t, w.full, SingleField, w.vt, w.kind, w.unit)
 	}
-	assertSemantics(t, "os.cpu_ticks", "number", "counter", "ticks")
 
 	// os-release 變體：只有 /usr/lib/os-release
 	alt := copyTree(t, host)
 	os.Remove(filepath.Join(alt, "etc/os-release"))
 	os.MkdirAll(filepath.Join(alt, "usr/lib"), 0o755)
 	os.WriteFile(filepath.Join(alt, "usr/lib/os-release"), []byte("PRETTY_NAME=Alt\n"), 0o644)
-	if got := collectVia(fixtureRegistry(alt, ""), "os.os_release", nil); got != Value("Alt") {
+	if got := collectVia(fixtureRegistry(alt, ""), "os.os_release", nil); !sameOutcome(got, Value("Alt")) {
 		t.Errorf("usr/lib/os-release = %+v, want Alt", got)
 	}
 
@@ -124,34 +137,27 @@ func TestTC10HostCapabilities(t *testing.T) {
 		caps []string
 	}{
 		{noPretty, []string{"os.os_release"}},
-		{noStat, []string{"os.cpu_ticks", "os.interrupts", "os.context_switches"}},
-		{short, []string{"os.cpu_ticks"}},
+		{noStat, []string{"os.cpu_stats"}},
+		{short, []string{"os.cpu_stats"}},
 	}
 	for _, b := range bad {
 		r := fixtureRegistry(b.root, "")
 		for _, full := range b.caps {
-			var params map[string]any
-			if full == "os.cpu_ticks" {
-				params = map[string]any{"mode": "user"}
-			}
-			if got := collectVia(r, full, params); got.Kind != KindError || !strings.HasPrefix(got.Summary, ReasonSourceUnreadable+": ") {
+			if got := collectVia(r, full, nil); got.Kind != KindError || !strings.HasPrefix(got.Summary, ReasonSourceUnreadable+": ") {
 				t.Errorf("%s %s = %+v, want source_unreadable", b.root, full, got)
 			}
 		}
 	}
 	hidden := fixtureRegistry(host, "testdata/proc-mounts-hidepid")
-	for _, full := range []string{"process.count", "process.running_count"} {
-		if got := collectVia(hidden, full, nil); got.Kind != KindError || !strings.HasPrefix(got.Summary, reasonProcessVisibility+": ") {
-			t.Errorf("hidepid %s = %+v", full, got)
-		}
+	if got := collectVia(hidden, "process.counts", nil); got.Kind != KindError || !strings.HasPrefix(got.Summary, reasonProcessVisibility+": ") {
+		t.Errorf("hidepid process.counts = %+v", got)
 	}
-	if got := collectVia(hidden, "process.max", nil); got != Value("4194304") {
+	if got := collectVia(hidden, "process.max", nil); !sameOutcome(got, Value("4194304")) {
 		t.Errorf("hidepid process.max = %+v, want 不受影響", got)
 	}
 
-	// mode 缺或不在清單時驗證失敗
-	assertParamErrors(t, "缺 mode", validateOS("cpu_ticks", nil), []string{"mode"})
-	assertParamErrors(t, "mode=foo", validateOS("cpu_ticks", map[string]any{"mode": "foo"}), []string{"mode"})
+	// cpu_stats 無 mode 參數
+	assertParamErrors(t, "cpu_stats 帶 mode", validateOS("cpu_stats", map[string]any{"mode": "user"}), []string{"mode"})
 }
 
 // cpu/online 格式與 os-release 引號規則
@@ -181,9 +187,6 @@ func TestLinuxHostReal(t *testing.T) {
 	}
 	if _, _, err := s.fileHandles(); err != nil {
 		t.Errorf("fileHandles: %v", err)
-	}
-	if _, _, err := s.swap(); err != nil {
-		t.Errorf("swap: %v", err)
 	}
 	if n, err := s.cpuCount(); err != nil || n == 0 {
 		t.Errorf("cpuCount: %d, %v", n, err)

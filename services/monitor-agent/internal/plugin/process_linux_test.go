@@ -56,10 +56,10 @@ func TestProcessAliveLinux(t *testing.T) {
 	alive := func(m *processModule, name string) Outcome {
 		return m.Collect(context.Background(), Request{Capability: "alive", Params: map[string]any{"name": name}})
 	}
-	if out := alive(m, zombieName); out.Kind != KindValue || out.Value != "false" {
+	if out := alive(m, zombieName); val(out) != "false" {
 		t.Errorf("zombie: %+v，期望 false", out)
 	}
-	if out := alive(m, liveName); out.Kind != KindValue || out.Value != "true" {
+	if out := alive(m, liveName); val(out) != "true" {
 		t.Errorf("存活程序: %+v，期望 true", out)
 	}
 

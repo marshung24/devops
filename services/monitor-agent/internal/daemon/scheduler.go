@@ -1,7 +1,7 @@
 package daemon
 
 // 排程器（D01-FL03、D01-FL05 Apply）：每個項目一個迴圈，格點對齊 Unix 時間的週期整數倍；
-// 啟動或重排時以牆鐘定錨一次，之後只看單調時鐘推進，不重疊、不補跑。到點交給派工閘門（gate.go）。
+// 啟動或重排時以牆鐘定錨一次，之後只看單調時鐘推進，不重疊、不補跑。到點交給派工閘門（gate.go）排隊。
 
 import (
 	"context"
@@ -41,9 +41,12 @@ type Scheduler struct {
 	mu      sync.Mutex // 保護以下欄位；讀生效快照與加保留計數須在同一段鎖內，見 gate.go
 	cur     *active
 	gen     uint64
-	pending string          // 待啟用版本；空字串表示無
-	holds   map[string]int  // def_version → 保留計數
-	running map[string]bool // item id → 是否占著執行資格；跨 reload 保留
+	pending string                   // 待啟用版本；空字串表示無
+	holds   map[string]int           // def_version → 保留計數
+	running map[string]bool          // item id → 是否占著執行資格；跨 reload 保留
+	queue   []*queuedRound           // 排隊中的輪次，依（格點, item_id）排序；跨 reload 保留
+	queued  map[string]*queuedRound  // item id → 該項目排隊中的輪次
+	due     map[string]time.Duration // item id → 迴圈下一次到點的單調讀數；出隊前用來等同一時刻的迴圈都派完
 	stopped bool
 
 	loopMu sync.Mutex
@@ -71,6 +74,7 @@ func New(clock Clock, st DefinitionStore, reg Reconciler, exec Executor, maxConc
 		clock: clock, store: st, reg: reg, exec: exec, sem: make(chan struct{}, maxConcurrency),
 		ctx: ctx, cancel: cancel,
 		holds: map[string]int{}, running: map[string]bool{}, loops: map[string]*itemLoop{},
+		queued: map[string]*queuedRound{}, due: map[string]time.Duration{},
 	}
 }
 
@@ -99,31 +103,50 @@ func (s *Scheduler) Apply(snap *config.Snapshot) {
 	}
 }
 
-// Stop 停止派工：取消執行 ctx 並等全部迴圈結束；不等執行中的輪次，之後不再呼叫 SetActive。
+// Stop 停止派工：取消執行 ctx 並等全部迴圈結束，排隊中的輪次直接丟棄不寫入；不等執行中的輪次，之後不再呼叫 SetActive。
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
 	s.stopped = true
 	s.mu.Unlock()
 	s.cancel()
 	s.loopMu.Lock()
-	defer s.loopMu.Unlock()
 	for id, l := range s.loops {
 		l.stop()
 		delete(s.loops, id)
 	}
+	s.loopMu.Unlock()
+	s.dropQueue()
 }
 
-// Occupancy 回傳並行上限、占用中的名額數（含逾時未返回的模組呼叫）與占著執行資格的項目；只讀記憶體，供健康快照用。
-func (s *Scheduler) Occupancy() (limit, used int, running map[string]bool) {
+// Occupancy 是健康快照用的排程器現況，只讀記憶體。
+//   - Limit、Used：並行上限與占用中的名額數（含逾時未返回的模組呼叫）。
+//   - Running、Queued：占著執行資格、有輪次在排隊的項目。
+//   - QueueLen、OldestWait：排隊中的輪次數與隊首已等待時間（單調時鐘）；無排隊時 OldestWait 為 nil。
+type Occupancy struct {
+	Limit, Used, QueueLen int
+	Running, Queued       map[string]bool
+	OldestWait            *time.Duration
+}
+
+// Occupancy 回傳排程器現況，供健康快照用。
+func (s *Scheduler) Occupancy() Occupancy {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	running = make(map[string]bool, len(s.running))
+	o := Occupancy{Limit: cap(s.sem), Used: len(s.sem), QueueLen: len(s.queue),
+		Running: make(map[string]bool, len(s.running)), Queued: make(map[string]bool, len(s.queued))}
 	for id, r := range s.running {
 		if r {
-			running[id] = true
+			o.Running[id] = true
 		}
 	}
-	return cap(s.sem), len(s.sem), running
+	for id := range s.queued {
+		o.Queued[id] = true
+	}
+	if len(s.queue) > 0 {
+		w := s.clock.Mono() - s.queue[0].enqueued
+		o.OldestWait = &w
+	}
+	return o
 }
 
 func (l *itemLoop) stop() {
@@ -150,12 +173,22 @@ func (s *Scheduler) startLoop(id string, period time.Duration) *itemLoop {
 	return l
 }
 
-// run 是單一項目的迴圈：定錨時讀一次牆鐘，之後以單調時鐘睡到格點；運行中牆鐘跳動不影響排程
+// run 是單一項目的迴圈：定錨時讀一次牆鐘，之後以單調時鐘睡到格點；運行中牆鐘跳動不影響排程。
+// 睡前登記下一次到點（s.due），結束時撤銷並補一次出隊，避免同時刻的出隊等一個不再到點的迴圈。
 func (s *Scheduler) run(ctx context.Context, id string, period time.Duration) {
+	defer func() {
+		s.mu.Lock()
+		delete(s.due, id)
+		s.mu.Unlock()
+		s.drain()
+	}()
 	wall0, mono0 := s.clock.Now(), s.clock.Mono()
 	slotWall := firstSlot(period, wall0)
 	slotMono := mono0 + slotWall.Sub(wall0)
 	for {
+		s.mu.Lock()
+		s.due[id] = slotMono
+		s.mu.Unlock()
 		if !s.clock.SleepUntil(ctx, slotMono) {
 			return
 		}
@@ -166,7 +199,7 @@ func (s *Scheduler) run(ctx context.Context, id string, period time.Duration) {
 			slotWall = slotWall.Add(n * period)
 			continue
 		}
-		s.dispatch(id, period, slotWall)
+		s.dispatch(id, period, slotWall, slotMono)
 		slotMono += period
 		slotWall = slotWall.Add(period)
 	}

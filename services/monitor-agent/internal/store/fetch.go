@@ -58,7 +58,7 @@ func (d *DB) FetchBatch(ctx context.Context, limit int) (Batch, error) {
 // readRecords 依 seq 遞增讀前 limit 筆結果；世代取自 stream 列，NULL 欄位轉回 Result 的零值或 nil，時間還原為 UTC。
 func readRecords(ctx context.Context, tx *sql.Tx, limit int, epoch string) ([]Record, error) {
 	rs, err := tx.QueryContext(ctx, `SELECT seq, agent_id, item_id, def_version, slot_at, observed_at,
-		status, skip_reason, duration_ms, value, error_summary FROM results ORDER BY seq LIMIT ?`, limit)
+		status, skip_reason, duration_ms, "values", error_summary FROM results ORDER BY seq LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func readRecords(ctx context.Context, tx *sql.Tx, limit int, epoch string) ([]Re
 		var slot, observed int64
 		var skip sql.NullString
 		if err := rs.Scan(&r.Seq, &r.AgentID, &r.ItemID, &r.DefVersion, &slot, &observed,
-			&r.Status, &skip, &r.DurationMS, &r.Value, &r.ErrorSummary); err != nil {
+			&r.Status, &skip, &r.DurationMS, &r.Values, &r.ErrorSummary); err != nil {
 			return nil, err
 		}
 		r.SlotAt = time.UnixMilli(slot).UTC()

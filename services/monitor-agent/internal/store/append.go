@@ -8,7 +8,7 @@ import (
 
 // Append 驗證結果後，在一個交易內確認所引定義已保存、配發序號並寫入，回傳資料身分。
 // 提交前做上限丟舊，剛寫入的這筆也可能被丟；任何一步失敗整筆回捲、序號不前進，結果反映到用量計數。
-// 時間欄位以 UTC 毫秒（截去毫秒以下）保存，value 原樣存字串。
+// 時間欄位以 UTC 毫秒（截去毫秒以下）保存，values 原樣存 JSON 原文、不解析。
 func (d *DB) Append(ctx context.Context, r Result) (_ Identity, err error) {
 	if err := r.validate(); err != nil {
 		return Identity{}, err
@@ -51,9 +51,9 @@ func (d *DB) Append(ctx context.Context, r Result) (_ Identity, err error) {
 		skip = r.SkipReason
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO results (seq, agent_id, item_id, def_version, slot_at, observed_at,
-		status, skip_reason, duration_ms, value, error_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		status, skip_reason, duration_ms, "values", error_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id.Seq, id.AgentID, r.ItemID, r.DefVersion, r.SlotAt.UnixMilli(), r.ObservedAt.UnixMilli(),
-		r.Status, skip, r.DurationMS, r.Value, r.ErrorSummary)
+		r.Status, skip, r.DurationMS, r.Values, r.ErrorSummary)
 	if err != nil {
 		return Identity{}, txError(ctx, err)
 	}

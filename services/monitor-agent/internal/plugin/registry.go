@@ -77,12 +77,18 @@ func NewRegistry(regs map[string]Registration) *Registry {
 	return &Registry{regs: maps.Clone(regs), goos: runtime.GOOS, modules: map[string]*instance{}}
 }
 
-// linuxOnly 是目錄 macOS 欄為 ✘ 的能力集合（<module>.<capability>），首次使用時由目錄算出
-var linuxOnly = sync.OnceValue(func() map[string]bool {
-	m := map[string]bool{}
+// darwinGate 是一個能力在 macOS 的閘門：all 為全欄 ✘，否則 fields 為 ✘ 欄
+type darwinGate struct {
+	all    bool
+	fields []string
+}
+
+// darwinGates 是有 ✘ 欄的能力（<module>.<capability>）與其閘門，首次使用時由目錄算出
+var darwinGates = sync.OnceValue(func() map[string]darwinGate {
+	m := map[string]darwinGate{}
 	for _, c := range Catalog() {
-		if c.Darwin.Level == LevelUnsupported {
-			m[c.FullName()] = true
+		if x := c.LinuxOnlyFields(); len(x) > 0 {
+			m[c.FullName()] = darwinGate{all: len(x) == len(c.Fields), fields: x}
 		}
 	}
 	return m
@@ -97,14 +103,25 @@ func (r *Registry) Validate(module, capability string, params map[string]any) []
 	return reg.Validate(capability, params)
 }
 
-// Collect 呼叫模組取值；不外拋 panic，ctx 已結束時回 error（reason canceled），macOS 上 Linux 限定能力回 unsupported。
+// Collect 呼叫模組取值；不外拋 panic，ctx 已結束時回 error（reason canceled）。
+// 平台閘門（D03-FL02）：macOS 上全欄只支援 Linux 的能力不建模組、整次回 unsupported；部分欄者照常呼叫，再把那些欄覆寫為 unsupported。
 func (r *Registry) Collect(ctx context.Context, req Request) (out Outcome) {
 	if ctx.Err() != nil {
 		return Fail(KindError, ReasonCanceled, ctx.Err().Error())
 	}
-	// 平台閘門（D02-FL01）：macOS 上只支援 Linux 的能力不建模組、直接回不支援
-	if r.goos == "darwin" && linuxOnly()[req.Module+"."+req.Capability] {
-		return Fail(KindUnsupported, reasonUnsupported, "本能力只支援 Linux")
+	gate, gated := darwinGates()[req.Module+"."+req.Capability]
+	gated = gated && r.goos == "darwin"
+	if gated && gate.all {
+		return Fail(KindUnsupported, reasonUnsupported, msgLinuxOnly)
+	}
+	if gated {
+		defer func() {
+			for _, name := range gate.fields {
+				if _, ok := out.Fields[name]; ok {
+					out.Fields[name] = FieldFail(KindUnsupported, reasonUnsupported, msgLinuxOnly)
+				}
+			}
+		}()
 	}
 
 	// panic 隔離：作廢該實例（前次樣本隨之清空），下次呼叫重建；建立時 panic 則 inst 為 nil

@@ -107,9 +107,9 @@ func TestFetchBatchRecordsAndReopen(t *testing.T) {
 	epoch := streamEpoch(t, d)
 	want := []Record{
 		{Identity{"a1", epoch, 1}, Result{ItemID: "a", DefVersion: "v1", SlotAt: t0, ObservedAt: t0.Add(time.Millisecond),
-			Status: StatusSuccess, DurationMS: ptr(int64(3)), Value: ptr("42")}},
+			Status: StatusSuccess, DurationMS: ptr(int64(3)), Values: ptr(okValues)}},
 		{Identity{"a1", epoch, 2}, Result{ItemID: "a", DefVersion: "v1", SlotAt: t0.Add(time.Second), ObservedAt: t0.Add(time.Millisecond),
-			Status: StatusSuccess, DurationMS: ptr(int64(3)), Value: ptr("42")}},
+			Status: StatusSuccess, DurationMS: ptr(int64(3)), Values: ptr(okValues)}},
 		{Identity{"a1", epoch, 3}, skip},
 		{Identity{"a1", epoch, 4}, fail},
 	}

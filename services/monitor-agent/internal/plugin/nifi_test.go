@@ -112,6 +112,14 @@ func collectNiFi(mod Module, capability string, params map[string]any) Outcome {
 	return mod.Collect(context.Background(), Request{ItemID: "i", Module: "nifi", Capability: capability, Params: params})
 }
 
+// wantRunning 比對 pg_status 的 running_count 欄
+func wantRunning(t *testing.T, got Outcome, want string) {
+	t.Helper()
+	if vals(got)["running_count"] != want {
+		t.Errorf("running_count：得 %+v，預期 %s", got, want)
+	}
+}
+
 // TestNiFiToken 對應 T01-TC53：token 常駐重用，401 只重登一次，repository 不唯一或登入失敗時回錯誤且不洩漏帳密
 func TestNiFiToken(t *testing.T) {
 	f, srv := newFakeNiFi(t)
@@ -121,7 +129,7 @@ func TestNiFiToken(t *testing.T) {
 
 	// 1. 連續三次：登入 1 次
 	for i := 0; i < 3; i++ {
-		wantValue(t, collectNiFi(mod, "pg_running_count", nifiParams(srv.URL, auth)), "3")
+		wantRunning(t, collectNiFi(mod, "pg_status", nifiParams(srv.URL, auth)), "3")
 	}
 	if n := f.loginCount(); n != 1 {
 		t.Errorf("步驟 1 登入 %d 次，預期 1", n)
@@ -132,14 +140,14 @@ func TestNiFiToken(t *testing.T) {
 
 	// 2. 下一次 PG 請求回 401 一次：重登後取得值
 	f.set(func(f *fakeNiFi) { f.pgUnauth = 1 })
-	wantValue(t, collectNiFi(mod, "pg_running_count", nifiParams(srv.URL, auth)), "3")
+	wantRunning(t, collectNiFi(mod, "pg_status", nifiParams(srv.URL, auth)), "3")
 	if n := f.loginCount(); n != 2 {
 		t.Errorf("步驟 2 登入累計 %d 次，預期 2", n)
 	}
 
 	// 3. PG 一律 401：只再重登一次
 	f.set(func(f *fakeNiFi) { f.pgUnauth = -1 })
-	got := collectNiFi(mod, "pg_running_count", nifiParams(srv.URL, auth))
+	got := collectNiFi(mod, "pg_status", nifiParams(srv.URL, auth))
 	if got.Kind != KindError || got.Summary != "nifi_http_status: 401" {
 		t.Errorf("步驟 3 得 %+v，預期 error nifi_http_status: 401", got)
 	}
@@ -148,14 +156,14 @@ func TestNiFiToken(t *testing.T) {
 	}
 
 	// 4. 兩筆 content repository 且未給 identifier
-	wantFail(t, collectNiFi(mod, "repo_used_bytes", nifiParams(srv.URL, map[string]any{
+	wantFail(t, collectNiFi(mod, "repo_usage", nifiParams(srv.URL, map[string]any{
 		"username": testUser, "password": testPass, "repository": "content"})), KindError, ReasonRepositoryAmbiguous)
 
 	// 5. 重建模組，登入回 403
 	f.set(func(f *fakeNiFi) { f.loginCode = http.StatusForbidden })
 	mod2 := Builtins()["nifi"].New(nil)
 	defer mod2.Close()
-	got = collectNiFi(mod2, "pg_running_count", nifiParams(srv.URL, auth))
+	got = collectNiFi(mod2, "pg_status", nifiParams(srv.URL, auth))
 	wantFail(t, got, KindError, ReasonNiFiAuthFailed)
 	if strings.Contains(got.Summary, testUser) || strings.Contains(got.Summary, testPass) {
 		t.Errorf("summary 含帳密：%s", got.Summary)
@@ -169,12 +177,10 @@ func TestNiFiCollect(t *testing.T) {
 	defer mod.Close()
 	pg := nifiParams(srv.URL, map[string]any{"pg_id": testPGID})
 
-	for capability, want := range map[string]string{
-		"pg_running_count": "3", "pg_stopped_count": "2", "pg_invalid_count": "0", "pg_disabled_count": "1",
-		"pg_queued_count": "7", "pg_queued_bytes": "12345678901234567890",
-	} {
-		wantValue(t, collectNiFi(mod, capability, pg), want)
-	}
+	wantFields(t, "pg_status", collectNiFi(mod, "pg_status", pg), map[string]string{
+		"running_count": "3", "stopped_count": "2", "invalid_count": "0", "disabled_count": "1",
+		"queued_count": "7", "queued_bytes": "12345678901234567890",
+	}, nil)
 	if a, _ := f.seen(); f.loginCount() != 0 || a != "" {
 		t.Errorf("無 username 不應登入或帶 token：logins=%d auth=%q", f.loginCount(), a)
 	}
@@ -186,32 +192,42 @@ func TestNiFiCollect(t *testing.T) {
 		}
 		return p
 	}
-	wantValue(t, collectNiFi(mod, "repo_used_bytes", repo("flowfile", nil)), "10")
-	wantValue(t, collectNiFi(mod, "repo_free_bytes", repo("flowfile", map[string]any{"identifier": "ignored"})), "20")
-	wantValue(t, collectNiFi(mod, "repo_total_bytes", repo("content", map[string]any{"identifier": "c2"})), "34")
-	wantValue(t, collectNiFi(mod, "repo_free_bytes", repo("provenance", nil)), "23")
-	wantFail(t, collectNiFi(mod, "repo_used_bytes", repo("content", map[string]any{"identifier": "c9"})), KindError, ReasonRepositoryNotFound)
+	if got := vals(collectNiFi(mod, "repo_usage", repo("flowfile", nil))); got["used_bytes"] != "10" || got["free_bytes"] != "20" {
+		t.Errorf("flowfile = %v", got)
+	}
+	if got := vals(collectNiFi(mod, "repo_usage", repo("flowfile", map[string]any{"identifier": "ignored"}))); got["free_bytes"] != "20" {
+		t.Errorf("flowfile identifier 應忽略：%v", got)
+	}
+	if got := vals(collectNiFi(mod, "repo_usage", repo("content", map[string]any{"identifier": "c2"}))); got["total_bytes"] != "34" {
+		t.Errorf("content c2 = %v", got)
+	}
+	if got := vals(collectNiFi(mod, "repo_usage", repo("provenance", nil))); got["free_bytes"] != "23" {
+		t.Errorf("provenance = %v", got)
+	}
+	wantFail(t, collectNiFi(mod, "repo_usage", repo("content", map[string]any{"identifier": "c9"})), KindError, ReasonRepositoryNotFound)
 
 	// 無帳號遇 401 不登入，直接回狀態碼；非 2xx 一律 nifi_http_status
 	f.set(func(f *fakeNiFi) { f.pgUnauth = 1 })
-	wantFail(t, collectNiFi(mod, "pg_running_count", pg), KindError, ReasonNiFiHTTPStatus)
-	got := collectNiFi(mod, "pg_running_count", nifiParams(srv.URL, map[string]any{"pg_id": "ffffffff-0000-1000-8000-000000000000"}))
+	wantFail(t, collectNiFi(mod, "pg_status", pg), KindError, ReasonNiFiHTTPStatus)
+	got := collectNiFi(mod, "pg_status", nifiParams(srv.URL, map[string]any{"pg_id": "ffffffff-0000-1000-8000-000000000000"}))
 	if got.Summary != "nifi_http_status: 404" {
 		t.Errorf("得 %+v，預期 nifi_http_status: 404", got)
 	}
 
-	// 欄位缺漏：PG 回應無 status
-	f.set(func(f *fakeNiFi) { f.pgBody = `{"runningCount":3}` })
-	wantFail(t, collectNiFi(mod, "pg_queued_count", pg), KindError, ReasonFieldMissing)
+	// 欄位缺漏：PG 回應無 status 時只有佇列兩欄 field_missing，其餘欄照常
+	f.set(func(f *fakeNiFi) { f.pgBody = `{"runningCount":3,"stoppedCount":0,"invalidCount":0,"disabledCount":0}` })
+	wantFields(t, "缺 status", collectNiFi(mod, "pg_status", pg),
+		map[string]string{"running_count": "3", "stopped_count": "0", "invalid_count": "0", "disabled_count": "0"},
+		map[string]string{"queued_count": "error " + ReasonFieldMissing, "queued_bytes": "error " + ReasonFieldMissing})
 	f.set(func(f *fakeNiFi) { f.pgBody = `{"runningCount":` })
-	wantFail(t, collectNiFi(mod, "pg_running_count", pg), KindError, ReasonJSONParseFailed)
+	wantFail(t, collectNiFi(mod, "pg_status", pg), KindError, ReasonJSONParseFailed)
 
 	// 連線失敗與取消
 	srv.Close()
-	wantFail(t, collectNiFi(mod, "pg_running_count", pg), KindError, ReasonHTTPRequestFailed)
+	wantFail(t, collectNiFi(mod, "pg_status", pg), KindError, ReasonHTTPRequestFailed)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got = mod.Collect(ctx, Request{ItemID: "i", Module: "nifi", Capability: "pg_running_count", Params: pg})
+	got = mod.Collect(ctx, Request{ItemID: "i", Module: "nifi", Capability: "pg_status", Params: pg})
 	wantFail(t, got, KindError, ReasonCanceled)
 }
 
@@ -222,10 +238,10 @@ func TestValidateNiFi(t *testing.T) {
 		capability string
 		params     map[string]any
 	}{
-		{"pg_running_count", map[string]any{"base_url": base, "pg_id": testPGID}},
-		{"pg_queued_bytes", map[string]any{"base_url": base, "pg_id": strings.ToUpper(testPGID),
+		{"pg_status", map[string]any{"base_url": base, "pg_id": testPGID}},
+		{"pg_status", map[string]any{"base_url": base, "pg_id": strings.ToUpper(testPGID),
 			"username": testUser, "password": testPass, "ca_file": "/etc/ca.pem", "tls_skip_verify": true}},
-		{"repo_used_bytes", map[string]any{"base_url": base, "repository": "content", "identifier": "c1"}},
+		{"repo_usage", map[string]any{"base_url": base, "repository": "content", "identifier": "c1"}},
 	}
 	for _, c := range ok {
 		if errs := v(c.capability, c.params); len(errs) != 0 {
@@ -237,14 +253,14 @@ func TestValidateNiFi(t *testing.T) {
 		params     map[string]any
 		param      string
 	}{
-		{"pg_running_count", map[string]any{"pg_id": testPGID}, "base_url"},
-		{"pg_running_count", map[string]any{"base_url": base}, "pg_id"},
-		{"pg_running_count", map[string]any{"base_url": base, "pg_id": "P-SECRET"}, "pg_id"},
-		{"pg_running_count", map[string]any{"base_url": base, "pg_id": testPGID, "username": testUser}, "password"},
-		{"pg_running_count", map[string]any{"base_url": base, "pg_id": testPGID, "username": testUser, "password": 1}, "password"},
-		{"pg_running_count", map[string]any{"base_url": base, "pg_id": testPGID, "repository": "content"}, "repository"},
-		{"repo_used_bytes", map[string]any{"base_url": base}, "repository"},
-		{"repo_used_bytes", map[string]any{"base_url": base, "repository": "P-SECRET"}, "repository"},
+		{"pg_status", map[string]any{"pg_id": testPGID}, "base_url"},
+		{"pg_status", map[string]any{"base_url": base}, "pg_id"},
+		{"pg_status", map[string]any{"base_url": base, "pg_id": "P-SECRET"}, "pg_id"},
+		{"pg_status", map[string]any{"base_url": base, "pg_id": testPGID, "username": testUser}, "password"},
+		{"pg_status", map[string]any{"base_url": base, "pg_id": testPGID, "username": testUser, "password": 1}, "password"},
+		{"pg_status", map[string]any{"base_url": base, "pg_id": testPGID, "repository": "content"}, "repository"},
+		{"repo_usage", map[string]any{"base_url": base}, "repository"},
+		{"repo_usage", map[string]any{"base_url": base, "repository": "P-SECRET"}, "repository"},
 	}
 	for _, c := range cases {
 		errs := v(c.capability, c.params)

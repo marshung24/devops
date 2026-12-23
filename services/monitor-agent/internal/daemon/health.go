@@ -140,7 +140,8 @@ func (h *Health) RecordReload(cfgErrs []config.Error, switchErr error) {
 	}
 }
 
-// observe 依一筆結果更新項目與模組統計；已移出生效設定的項目不再計入。錯誤次數不含 success、unsupported、no_baseline
+// observe 依一筆結果更新項目與模組統計；已移出生效設定的項目不再計入。錯誤次數不含 success、partial、unsupported、no_baseline；
+// partial 與 success 同樣更新最近成功時刻，常態不支援的欄不讓項目永遠不新鮮
 func (h *Health) observe(res store.Result) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -154,14 +155,14 @@ func (h *Health) observe(res store.Result) {
 		return
 	}
 	st.lastRunAt = &at
-	if status == store.StatusSuccess {
+	if status == store.StatusSuccess || status == store.StatusPartial {
 		st.lastSuccessAt = &at
 	}
 
 	m := h.modules[st.module]
 	m.RunsTotal++
 	switch status {
-	case store.StatusSuccess, store.StatusUnsupported, store.StatusNoBaseline:
+	case store.StatusSuccess, store.StatusPartial, store.StatusUnsupported, store.StatusNoBaseline:
 	case store.StatusTimeout:
 		m.ErrorsTotal++
 		m.TimeoutsTotal++
@@ -205,7 +206,7 @@ func freshness(st *itemStats, now time.Time) string {
 // Snapshot 產生健康快照；只讀記憶體（自身、排程器與暫存的記憶體計數），不等暫存交易。
 func (h *Health) Snapshot(s *Scheduler) api.Health {
 	now := h.clock.Now()
-	maxConc, used, running := s.Occupancy()
+	occ := s.Occupancy()
 	usage := h.usage()
 
 	h.mu.Lock()
@@ -213,7 +214,7 @@ func (h *Health) Snapshot(s *Scheduler) api.Health {
 	out := api.Health{
 		AgentID: h.agentID, StartedAt: api.Time(h.started), GeneratedAt: api.Time(now), Build: h.build,
 		Config:    api.ConfigHealth{ActiveVersion: h.activeVer, ActiveSince: api.Time(h.activeSince), LastReload: h.lastReload},
-		Scheduler: api.SchedulerHealth{MaxConcurrency: maxConc, Running: used},
+		Scheduler: api.SchedulerHealth{MaxConcurrency: occ.Limit, Running: occ.Used, Queued: occ.QueueLen, OldestQueuedMS: durationMSPtr(occ.OldestWait)},
 		Items:     make([]api.ItemHealth, 0, len(h.order)),
 		Modules:   make([]api.ModuleHealth, 0, len(h.modules)),
 		Storage:   api.StorageHealth{Usage: api.Usage(usage), Writable: h.writable, ProbedAt: timePtr(h.probedAt)},
@@ -222,7 +223,8 @@ func (h *Health) Snapshot(s *Scheduler) api.Health {
 		st := h.items[id]
 		out.Items = append(out.Items, api.ItemHealth{
 			ItemID: id, Module: st.module, LastRunAt: timePtr(st.lastRunAt), LastStatus: st.lastStatus,
-			LastSuccessAt: timePtr(st.lastSuccessAt), Freshness: freshness(st, now), Running: running[id],
+			LastSuccessAt: timePtr(st.lastSuccessAt), Freshness: freshness(st, now), Running: occ.Running[id],
+			Queued: occ.Queued[id],
 		})
 	}
 	for _, m := range h.modules {
@@ -230,6 +232,14 @@ func (h *Health) Snapshot(s *Scheduler) api.Health {
 	}
 	slices.SortFunc(out.Modules, func(a, b api.ModuleHealth) int { return cmp.Compare(a.Module, b.Module) })
 	return out
+}
+
+// durationMSPtr 把等待時間無條件捨去到毫秒；nil 表示無排隊
+func durationMSPtr(d *time.Duration) *int64 {
+	if d == nil {
+		return nil
+	}
+	return durationMS(*d)
 }
 
 func timePtr(t *time.Time) *api.Time {

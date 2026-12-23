@@ -46,11 +46,11 @@ func TestTC13FileSHA256(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. 空檔為空字串的 sha256 常數；隨機檔與 symlink 等於獨立算出的雜湊
-	if got := fileCollect(ctx, empty); got != Value("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
+	if got := fileCollect(ctx, empty); !sameOutcome(got, Value("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) {
 		t.Errorf("空檔 = %+v", got)
 	}
 	for _, p := range []string{random, link} {
-		if got := fileCollect(ctx, p); got != Value(want) {
+		if got := fileCollect(ctx, p); !sameOutcome(got, Value(want)) {
 			t.Errorf("%s = %+v, want %s", filepath.Base(p), got, want)
 		}
 	}

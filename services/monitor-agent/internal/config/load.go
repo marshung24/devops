@@ -154,6 +154,13 @@ func (l *loader) moduleItem(it Item) (Item, Item) {
 	if len(errs) > 0 {
 		return it, r
 	}
+	// 展開欄位的參數（如 json_fields）定義欄位語意、要原樣進有效定義，不接受 secret 引用
+	for _, f := range c.Fields {
+		if f.Expand != "" && hasSecret(r.Params[f.Expand]) {
+			l.fail(CodeInvalidParams, it.ID, "item.params."+f.Expand, "secret references are not accepted here: field semantics go into the effective definition")
+			return it, r
+		}
+	}
 	for _, pe := range paramValidator.Validate(it.Module, it.Capability, r.PluginParams()) {
 		key := "item.params"
 		if pe.Param != "" {
@@ -164,18 +171,29 @@ func (l *loader) moduleItem(it Item) (Item, Item) {
 	return it, r
 }
 
-// semantics 依能力目錄為 module 項目的語意欄定值：value_type 先定，非 number 時其餘三欄一律為空
+// semantics 依能力目錄為 module 項目的語意欄定值：只有單欄 value 的能力適用項目層語意欄，
+// value_type 先定，非 number 時其餘三欄一律為空；多欄能力的語意逐欄取目錄，項目層填了即不適用
 func (l *loader) semantics(it *Item, c plugin.CatalogEntry) {
 	type field struct {
 		key     string
 		val     *string
 		catalog string
 	}
+	if len(c.Fields) != 1 || c.Fields[0].Name != plugin.SingleField {
+		for key, val := range map[string]*string{"value_type": &it.ValueType, "kind": &it.Kind, "unit": &it.Unit, "window": &it.Window} {
+			if *val != "" {
+				l.fail(CodeFieldNotApplicable, it.ID, "item."+key, "not applicable to a multi-field capability")
+			}
+			*val = ""
+		}
+		return
+	}
+	f0 := c.Fields[0]
 	fields := []field{
-		{"value_type", &it.ValueType, c.ValueType},
-		{"kind", &it.Kind, c.Kind},
-		{"unit", &it.Unit, c.Unit},
-		{"window", &it.Window, c.Window},
+		{"value_type", &it.ValueType, f0.ValueType},
+		{"kind", &it.Kind, f0.Kind},
+		{"unit", &it.Unit, f0.Unit},
+		{"window", &it.Window, f0.Window},
 	}
 	for i, f := range fields {
 		key := "item." + f.key
@@ -350,4 +368,25 @@ func pluginValue(node any) any {
 		return out
 	}
 	return node
+}
+
+// hasSecret 判定已解析的參數樹中是否含 secret 引用
+func hasSecret(node any) bool {
+	switch v := node.(type) {
+	case Secret:
+		return true
+	case map[string]any:
+		for _, x := range v {
+			if hasSecret(x) {
+				return true
+			}
+		}
+	case []any:
+		for _, x := range v {
+			if hasSecret(x) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -11,10 +11,13 @@ var t0 = time.Date(2026, 12, 16, 1, 2, 0, 0, time.UTC)
 
 func ptr[T any](v T) *T { return &v }
 
+// okValues 是單欄成功的 values 原文
+const okValues = `{"value":{"status":"success","value":"42"}}`
+
 // okResult 是引用 (v1, a) 的合法 success 結果。
 func okResult() Result {
 	return Result{ItemID: "a", DefVersion: "v1", SlotAt: t0, ObservedAt: t0.Add(1500 * time.Microsecond),
-		Status: StatusSuccess, DurationMS: ptr(int64(3)), Value: ptr("42")}
+		Status: StatusSuccess, DurationMS: ptr(int64(3)), Values: ptr(okValues)}
 }
 
 func saveV1(t *testing.T, d *DB) {
@@ -65,7 +68,7 @@ func TestAppendFailuresKeepSeq(t *testing.T) {
 	}
 }
 
-// 身分取自設定與 stream 列；時間截到毫秒、value 原樣、可空欄以 NULL 保存。
+// 身分取自設定與 stream 列；時間截到毫秒、values 原樣、可空欄以 NULL 保存。
 func TestAppendStoresRecord(t *testing.T) {
 	d, _ := openNew(t, t0)
 	saveV1(t, d)
@@ -80,21 +83,21 @@ func TestAppendStoresRecord(t *testing.T) {
 	}
 	var agent, value string
 	var slot, observed int64
-	err = d.db.QueryRow(`SELECT agent_id, slot_at, observed_at, value FROM results WHERE seq = 1`).Scan(&agent, &slot, &observed, &value)
+	err = d.db.QueryRow(`SELECT agent_id, slot_at, observed_at, "values" FROM results WHERE seq = 1`).Scan(&agent, &slot, &observed, &value)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if agent != "a1" || slot != t0.UnixMilli() || observed != t0.UnixMilli()+1 || value != "42" {
+	if agent != "a1" || slot != t0.UnixMilli() || observed != t0.UnixMilli()+1 || value != okValues {
 		t.Errorf("row = %s %d %d %s", agent, slot, observed, value)
 	}
 
 	skip := Result{ItemID: "a", DefVersion: "v1", SlotAt: t0, ObservedAt: t0,
-		Status: StatusSkipped, SkipReason: SkipConcurrencyFull}
+		Status: StatusSkipped, SkipReason: SkipQueueExpired}
 	if _, err := d.Append(ctx, skip); err != nil {
 		t.Fatalf("skipped: %v", err)
 	}
 	if n := queryInt(t, d, `SELECT count(*) FROM results WHERE seq = 2 AND duration_ms IS NULL
-		AND value IS NULL AND error_summary IS NULL AND skip_reason = 'concurrency_full'`); n != 1 {
+		AND "values" IS NULL AND error_summary IS NULL AND skip_reason = 'queue_expired'`); n != 1 {
 		t.Error("skipped row not stored with NULLs")
 	}
 }
@@ -105,18 +108,20 @@ func TestAppendValidation(t *testing.T) {
 	saveV1(t, d)
 	cases := map[string]func(r *Result){
 		"unknown status":         func(r *Result) { r.Status = "ok" },
-		"unknown skip_reason":    func(r *Result) { r.Status, r.SkipReason, r.DurationMS, r.Value = StatusSkipped, "busy", nil, nil },
+		"unknown skip_reason":    func(r *Result) { r.Status, r.SkipReason, r.DurationMS, r.Values = StatusSkipped, "busy", nil, nil },
 		"reason on non-skipped":  func(r *Result) { r.SkipReason = SkipPreviousRunning },
 		"executed w/o duration":  func(r *Result) { r.DurationMS = nil },
 		"negative duration":      func(r *Result) { r.DurationMS = ptr(int64(-1)) },
-		"success without value":  func(r *Result) { r.Value = nil },
-		"value on failure":       func(r *Result) { r.Status = StatusTimeout },
+		"success without values": func(r *Result) { r.Values = nil },
+		"partial without values": func(r *Result) { r.Status, r.Values = StatusPartial, nil },
+		"values on failure":      func(r *Result) { r.Status = StatusUnsupported },
 		"summary on success":     func(r *Result) { r.ErrorSummary = ptr("x") },
+		"summary on partial":     func(r *Result) { r.Status, r.ErrorSummary = StatusPartial, ptr("x") },
 		"missing item_id":        func(r *Result) { r.ItemID = "" },
 		"missing def_version":    func(r *Result) { r.DefVersion = "" },
 		"missing slot_at":        func(r *Result) { r.SlotAt = time.Time{} },
 		"missing observed_at":    func(r *Result) { r.ObservedAt = time.Time{} },
-		"skipped without reason": func(r *Result) { r.Status, r.DurationMS, r.Value = StatusSkipped, nil, nil },
+		"skipped without reason": func(r *Result) { r.Status, r.DurationMS, r.Values = StatusSkipped, nil, nil },
 	}
 	for name, mut := range cases {
 		r := okResult()
@@ -129,13 +134,19 @@ func TestAppendValidation(t *testing.T) {
 	for _, s := range []string{StatusTimeout, StatusNonzeroExit, StatusStartFailed, StatusTypeMismatch,
 		StatusOutputTooLarge, StatusModuleError, StatusUnsupported, StatusNoBaseline} {
 		r := okResult()
-		r.Status, r.Value, r.ErrorSummary = s, nil, ptr("why")
+		r.Status, r.Values, r.ErrorSummary = s, nil, ptr("why")
 		if _, err := d.Append(context.Background(), r); err != nil {
 			t.Errorf("%s rejected: %v", s, err)
 		}
 	}
-	if n := queryInt(t, d, `SELECT next_seq FROM stream`); n != 9 {
-		t.Errorf("next_seq = %d, want 9", n)
+	// partial 帶 values、不帶 error_summary
+	r := okResult()
+	r.Status = StatusPartial
+	if _, err := d.Append(context.Background(), r); err != nil {
+		t.Errorf("partial rejected: %v", err)
+	}
+	if n := queryInt(t, d, `SELECT next_seq FROM stream`); n != 10 {
+		t.Errorf("next_seq = %d, want 10", n)
 	}
 }
 

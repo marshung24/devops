@@ -31,7 +31,7 @@ func checkCatalogParams(module, capability string, params map[string]any) []Para
 	return errs
 }
 
-// paramTypeOK 檢查參數值是否符合目錄型別；secret 引用已解成字串內容，string map 的值須全為字串
+// paramTypeOK 檢查參數值是否符合目錄型別；secret 引用已解成字串內容，string map 的值須全為字串，table 的值須全為子 table
 func paramTypeOK(typ string, v any) bool {
 	switch typ {
 	case ParamString:
@@ -42,6 +42,14 @@ func paramTypeOK(typ string, v any) bool {
 		return ok
 	case ParamBool:
 		_, ok := v.(bool)
+		return ok
+	case ParamTable:
+		m, ok := v.(map[string]any)
+		for _, x := range m {
+			if _, sub := x.(map[string]any); !sub {
+				return false
+			}
+		}
 		return ok
 	case ParamStringMap:
 		switch m := v.(type) {
@@ -68,4 +76,26 @@ func paramInt(v any) (int64, bool) {
 		return int64(n), true
 	}
 	return 0, false
+}
+
+// tableParam 取 table 參數的各鍵子 table；設定檔解析出 map[string]any，非 table 的鍵略過
+func tableParam(v any) map[string]map[string]any {
+	m, _ := v.(map[string]any)
+	out := make(map[string]map[string]any, len(m))
+	for k, x := range m {
+		if sub, ok := x.(map[string]any); ok {
+			out[k] = sub
+		}
+	}
+	return out
+}
+
+// declaredSem 取子 table 自填的語意欄；非 number 時後三欄不適用
+func declaredSem(spec map[string]any) FieldSem {
+	str := func(k string) string { s, _ := spec[k].(string); return s }
+	f := FieldSem{ValueType: str("value_type")}
+	if f.ValueType == "number" {
+		f.Kind, f.Unit, f.Window = str("kind"), str("unit"), str("window")
+	}
+	return f
 }

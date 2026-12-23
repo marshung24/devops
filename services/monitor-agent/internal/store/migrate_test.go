@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -62,6 +63,29 @@ func TestOpenSchemaTooNew(t *testing.T) {
 		t.Fatalf("Open = %v, want %s", err, CodeSchemaTooNew)
 	}
 	if fileSum(t, path) != before {
+		t.Error("file modified")
+	}
+}
+
+// 第二期版本產生的 v1 暫存檔（testdata/v1-store.db）回 schema_too_old、訊息說明處置，且資料檔內容不變。
+func TestOpenSchemaTooOld(t *testing.T) {
+	src, err := os.ReadFile("testdata/v1-store.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+	if err := os.WriteFile(path, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Open(Config{StateDir: dir})
+	if code := codeOf(err); code != CodeSchemaTooOld {
+		t.Fatalf("Open = %v, want %s", err, CodeSchemaTooOld)
+	}
+	if !strings.Contains(err.Error(), "刪除狀態目錄後重啟") {
+		t.Errorf("error lacks remedy: %v", err)
+	}
+	if b, _ := os.ReadFile(path); sha256.Sum256(b) != sha256.Sum256(src) {
 		t.Error("file modified")
 	}
 }

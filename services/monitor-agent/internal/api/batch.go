@@ -49,18 +49,18 @@ type Batch struct {
 
 // Record 是一筆結果紀錄（D01-IF09 全欄）；可為 null 的欄位以指標表示，nil 輸出 null、不省略鍵
 type Record struct {
-	AgentID      string  `json:"agent_id"`
-	StreamEpoch  string  `json:"stream_epoch"`
-	Seq          int64   `json:"seq"`
-	ItemID       string  `json:"item_id"`
-	DefVersion   string  `json:"def_version"`
-	SlotAt       Time    `json:"slot_at"`
-	ObservedAt   Time    `json:"observed_at"`
-	Status       string  `json:"status"`
-	SkipReason   *string `json:"skip_reason"`
-	DurationMS   *int64  `json:"duration_ms"`
-	Value        *string `json:"value"` // 保存的字串字面原樣輸出為 JSON 字串，不依型別轉 number
-	ErrorSummary *string `json:"error_summary"`
+	AgentID      string          `json:"agent_id"`
+	StreamEpoch  string          `json:"stream_epoch"`
+	Seq          int64           `json:"seq"`
+	ItemID       string          `json:"item_id"`
+	DefVersion   string          `json:"def_version"`
+	SlotAt       Time            `json:"slot_at"`
+	ObservedAt   Time            `json:"observed_at"`
+	Status       string          `json:"status"`
+	SkipReason   *string         `json:"skip_reason"`
+	DurationMS   *int64          `json:"duration_ms"`
+	Values       json.RawMessage `json:"values"` // 保存的 JSON 物件原文原樣嵌入；值為字串字面，不依型別轉 number；nil 輸出 null
+	ErrorSummary *string         `json:"error_summary"`
 }
 
 // Definition 是一筆被引用的有效定義；Definition 是 D01-IF05 逐項投影的原始位元組，不重新序列化
@@ -110,8 +110,10 @@ func wireBatch(agentID string, b store.Batch) Batch {
 			ObservedAt:   Time(rec.ObservedAt),
 			Status:       rec.Status,
 			DurationMS:   rec.DurationMS,
-			Value:        rec.Value,
 			ErrorSummary: rec.ErrorSummary,
+		}
+		if rec.Values != nil {
+			out.Records[i].Values = json.RawMessage(*rec.Values)
 		}
 		// 暫存以空字串表示無略過原因，線上改為 null
 		if rec.SkipReason != "" {

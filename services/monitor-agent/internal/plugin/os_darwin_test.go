@@ -14,23 +14,29 @@ func TestTC49MachLoadFailure(t *testing.T) {
 	s := newOSSampler()
 	machLoad = orig
 
-	for _, c := range []string{"cpu_usage", "mem_available_bytes", "mem_used_percent"} {
-		if got := osCollect(s, newBaselines(), c, nil); got.Kind != KindUnsupported ||
-			!strings.HasPrefix(got.Summary, reasonUnsupported+": ") || !strings.Contains(got.Summary, "解析失敗") {
-			t.Errorf("%s = %+v, want unsupported 註明解析失敗", c, got)
+	if got := osCollect(s, newBaselines(), "cpu_usage", nil); got.Kind != KindUnsupported ||
+		!strings.HasPrefix(got.Summary, reasonUnsupported+": ") || !strings.Contains(got.Summary, "解析失敗") {
+		t.Errorf("cpu_usage = %+v, want unsupported 註明解析失敗", got)
+	}
+	mem := osCollect(s, newBaselines(), "memory", nil)
+	for _, c := range []string{"available_bytes", "used_percent"} {
+		if f := mem.Fields[c]; f.Kind != KindUnsupported || !strings.HasPrefix(f.Summary, reasonUnsupported+": ") || !strings.Contains(f.Summary, "解析失敗") {
+			t.Errorf("memory.%s = %+v, want unsupported 註明解析失敗", c, f)
 		}
 	}
-	if got := osCollect(s, newBaselines(), "uptime_seconds", nil); got.Kind != KindValue {
+	if vals(mem)["total_bytes"] == "" {
+		t.Errorf("memory.total_bytes 應不受影響：%+v", mem)
+	}
+	if got := osCollect(s, newBaselines(), "uptime_seconds", nil); got.Fields[SingleField].Kind != KindValue {
 		t.Errorf("uptime_seconds = %+v, want value", got)
 	}
 
 	// 2. 移除掛鉤重建：可用量 ≤ 總量
 	s = newOSSampler()
-	avail := osCollect(s, newBaselines(), "mem_available_bytes", nil)
-	total := osCollect(s, newBaselines(), "mem_total_bytes", nil)
-	a, errA := strconv.ParseUint(avail.Value, 10, 64)
-	tt, errT := strconv.ParseUint(total.Value, 10, 64)
-	if avail.Kind != KindValue || total.Kind != KindValue || errA != nil || errT != nil || a > tt {
-		t.Errorf("available = %+v, total = %+v", avail, total)
+	mem = osCollect(s, newBaselines(), "memory", nil)
+	a, errA := strconv.ParseUint(vals(mem)["available_bytes"], 10, 64)
+	tt, errT := strconv.ParseUint(vals(mem)["total_bytes"], 10, 64)
+	if errA != nil || errT != nil || a > tt {
+		t.Errorf("memory = %+v", mem)
 	}
 }

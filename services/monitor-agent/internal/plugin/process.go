@@ -36,7 +36,7 @@ type processModule struct {
 	pidMax func() (uint64, error)
 }
 
-// Collect：alive 回 bool（至少一個非 zombie 程序名等於 name）；count、running_count 回程序數（含 zombie）與其中執行中者；max 回上限
+// Collect：alive 回 bool（至少一個非 zombie 程序名等於 name）；counts 以一次掃描回程序數（含 zombie）與其中執行中者；max 回上限
 func (m *processModule) Collect(ctx context.Context, req Request) Outcome {
 	switch req.Capability {
 	case "max":
@@ -45,7 +45,7 @@ func (m *processModule) Collect(ctx context.Context, req Request) Outcome {
 			return failFrom(err)
 		}
 		return Value(strconv.FormatUint(v, 10))
-	case "count", "running_count":
+	case "counts":
 		var all, running uint64
 		err := m.scan(func(_ string, _, run bool) bool {
 			all++
@@ -57,10 +57,7 @@ func (m *processModule) Collect(ctx context.Context, req Request) Outcome {
 		if err != nil {
 			return scanFail(err)
 		}
-		if req.Capability == "count" {
-			return Value(strconv.FormatUint(all, 10))
-		}
-		return Value(strconv.FormatUint(running, 10))
+		return Fields(map[string]FieldResult{"count": uintField(all), "running_count": uintField(running)})
 	case "alive":
 	default:
 		return Fail(KindError, ReasonUnknownCapability, "process 無此能力")

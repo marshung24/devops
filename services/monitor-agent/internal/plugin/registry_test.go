@@ -2,7 +2,9 @@ package plugin
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +13,52 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+// sameOutcome 逐欄比較兩個 Outcome
+func sameOutcome(a, b Outcome) bool { return reflect.DeepEqual(a, b) }
+
+// vals 取逐欄結果中取得值的各欄；整次失敗回 nil
+func vals(o Outcome) map[string]string {
+	if o.Fields == nil {
+		return nil
+	}
+	m := map[string]string{}
+	for k, f := range o.Fields {
+		if f.Kind == KindValue {
+			m[k] = f.Value
+		}
+	}
+	return m
+}
+
+// wantFields 比對逐欄結果：want 列出的欄須取得該值，其餘欄須未取得值；fails 列出未取得值欄的 kind 與 reason 前綴
+func wantFields(t *testing.T, label string, got Outcome, want map[string]string, fails map[string]string) {
+	t.Helper()
+	if got.Fields == nil || len(got.Fields) != len(want)+len(fails) {
+		t.Errorf("%s = %+v, want %d 欄", label, got, len(want)+len(fails))
+		return
+	}
+	for k, v := range want {
+		if f := got.Fields[k]; f.Kind != KindValue || f.Value != v {
+			t.Errorf("%s.%s = %+v, want %s", label, k, f, v)
+		}
+	}
+	for k, kr := range fails {
+		kind, reason, _ := strings.Cut(kr, " ")
+		if f, ok := got.Fields[k]; !ok || string(f.Kind) != kind || f.Value != "" || !strings.HasPrefix(f.Summary, reason+": ") {
+			t.Errorf("%s.%s = %+v, want %s %s", label, k, f, kind, reason)
+		}
+	}
+}
+
+// val 取單值結果唯一欄位的值；不是單欄成功時回不可能出現的字串，讓比較失敗
+func val(o Outcome) string {
+	f, ok := o.Fields[SingleField]
+	if len(o.Fields) != 1 || !ok || f.Kind != KindValue {
+		return fmt.Sprintf("\x00%+v", o)
+	}
+	return f.Value
+}
 
 // fakeModule 是測試替身：計數建立與 Close，可設為 panic 或在 gate 上阻塞（忽略 ctx）。
 // counter 能力以 Baselines 回傳與前次樣本的差，樣本值取自 params["sample"]。
@@ -141,7 +189,7 @@ func TestBaselineGenerationIsolation(t *testing.T) {
 		if out := r.Collect(ctx, req(2, 100)); out.Kind != KindNoBaseline || !strings.Contains(out.Summary, "首次取樣") {
 			t.Fatalf("round %d first = %+v", round, out)
 		}
-		if out := r.Collect(ctx, req(2, 125)); out != Value("25") {
+		if out := r.Collect(ctx, req(2, 125)); !sameOutcome(out, Value("25")) {
 			t.Fatalf("round %d second = %+v", round, out)
 		}
 	}

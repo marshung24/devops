@@ -60,13 +60,13 @@ func TestFL10_RoundDebugLog(t *testing.T) {
 	clk := NewFakeClock(t0)
 	r := &Round{Item: snapOf("v1", "a", 1).Items[0], DefVersion: "v1", SlotAt: t0}
 	r.Item.Params = map[string]any{"password": "s3cret-param"}
-	v := "1"
+	v := "{}"
 	ms := int64(12)
 
 	debug := &syncBuf{}
 	ex := NewExecutor(clk, nil, &appendStore{}, NewLogger(debug, slog.LevelDebug))
-	ex.write(context.Background(), r, store.Result{ObservedAt: t0, Status: store.StatusSuccess, Value: &v, DurationMS: &ms})
-	ex.Skip(context.Background(), r, store.SkipConcurrencyFull, t0)
+	ex.write(context.Background(), r, store.Result{ObservedAt: t0, Status: store.StatusSuccess, Values: &v, DurationMS: &ms})
+	ex.Skip(context.Background(), r, store.SkipQueueExpired, t0)
 	got := debug.String()
 	if !strings.Contains(got, "item_id=a status=success duration_ms=12") ||
 		!strings.Contains(got, "item_id=a status=skipped\n") || strings.Contains(got, "s3cret") {
@@ -75,7 +75,7 @@ func TestFL10_RoundDebugLog(t *testing.T) {
 
 	info := &syncBuf{}
 	ex = NewExecutor(clk, nil, &appendStore{}, NewLogger(info, slog.LevelInfo))
-	ex.Skip(context.Background(), r, store.SkipConcurrencyFull, t0)
+	ex.Skip(context.Background(), r, store.SkipQueueExpired, t0)
 	if info.String() != "" {
 		t.Fatalf("info log:\n%s", info.String())
 	}

@@ -14,7 +14,7 @@ id = "web.health"
 interval_minutes = 5
 timeout_seconds  = 20
 module = "http"
-capability = "status_code"
+capability = "response"
 params = { url = "https://wan.example.com/health", headers = { Authorization = { secret_file = "secrets/web-auth" } } }
 target = "web-frontend"
 tags   = { category = "app" }

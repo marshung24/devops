@@ -108,7 +108,7 @@ func TestMacMemAvailable(t *testing.T) {
 func TestMacCPUSample(t *testing.T) {
 	prev := macCPUSample([4]uint32{1<<32 - 10, 0, 1000, 0})
 	cur := macCPUSample([4]uint32{90, 0, 1300, 0})
-	if got := cpuUsage(prev, cur); got != Value("25") {
+	if got := cpuUsage(prev, cur); !sameOutcome(got, Value("25")) {
 		t.Errorf("= %+v, want value 25", got)
 	}
 }

@@ -102,28 +102,39 @@ func TestProjectVersion(t *testing.T) {
 	}
 }
 
-// D01-IF05：欄位一律出現、固定順序；module 語意欄取目錄固定值或項目自填，非 number 三欄為 null
+// 欄位一律出現、固定順序；fields 為目錄欄位（http.response 依 keyword、json_fields 展開）或 script 的單欄 value，非 number 三欄為 null
 func TestProjectBody(t *testing.T) {
 	cfg, dir := loadProj(t)
 	got := bodies(mustProject(t, cfg))
 	abs := func(p string) string { return filepath.Join(dir, p) }
 	want := map[string]string{
-		"web.health": `{"def_schema":1,"id":"web.health","interval_minutes":5,"timeout_seconds":20,` +
-			`"source":{"type":"module","module":"http","capability":"status_code","params":{"headers":{"Authorization":` +
+		"web.health": `{"def_schema":2,"id":"web.health","interval_minutes":5,"timeout_seconds":20,` +
+			`"source":{"type":"module","module":"http","capability":"response","params":{"headers":{"Authorization":` +
 			`{"secret_file":"` + abs("secrets/web-auth") + `"}},"url":"https://wan.example.com/health?a=1&b=<x>"}},` +
-			`"value_type":"number","kind":"gauge","unit":"1","window":"instant","target":"web-frontend",` +
+			`"fields":{"status_code":{"value_type":"number","kind":"gauge","unit":"1","window":"instant"}},"target":"web-frontend",` +
 			`"tags":{"category":"app"},"description":null}`,
-		"app.queue": `{"def_schema":1,"id":"app.queue","interval_minutes":1,"timeout_seconds":30,` +
-			`"source":{"type":"module","module":"http","capability":"json_value","params":{"json_pointer":"/queue/depth",` +
-			`"url":"https://wan.example.com/stats"}},"value_type":"number","kind":"gauge","unit":"1","window":"instant",` +
+		"app.queue": `{"def_schema":2,"id":"app.queue","interval_minutes":1,"timeout_seconds":30,` +
+			`"source":{"type":"module","module":"http","capability":"response","params":{"json_fields":{` +
+			`"depth":{"kind":"gauge","pointer":"/queue/depth","unit":"1","value_type":"number","window":"instant"},` +
+			`"raw":{"pointer":"/queue","value_type":"json"}},"keyword":"ok","url":"https://wan.example.com/stats"}},` +
+			`"fields":{"body_contains":{"value_type":"bool","kind":null,"unit":null,"window":null},` +
+			`"depth":{"value_type":"number","kind":"gauge","unit":"1","window":"instant"},` +
+			`"raw":{"value_type":"json","kind":null,"unit":null,"window":null},` +
+			`"status_code":{"value_type":"number","kind":"gauge","unit":"1","window":"instant"}},` +
 			`"target":"self","tags":{},"description":null}`,
-		"nifi.alive": `{"def_schema":1,"id":"nifi.alive","interval_minutes":1,"timeout_seconds":30,` +
+		"host.load": `{"def_schema":2,"id":"host.load","interval_minutes":1,"timeout_seconds":30,` +
+			`"source":{"type":"module","module":"os","capability":"load","params":{}},` +
+			`"fields":{"load_15m":{"value_type":"number","kind":"gauge","unit":"1","window":"moving_average:900"},` +
+			`"load_1m":{"value_type":"number","kind":"gauge","unit":"1","window":"moving_average:60"},` +
+			`"load_5m":{"value_type":"number","kind":"gauge","unit":"1","window":"moving_average:300"}},` +
+			`"target":"self","tags":{},"description":null}`,
+		"nifi.alive": `{"def_schema":2,"id":"nifi.alive","interval_minutes":1,"timeout_seconds":30,` +
 			`"source":{"type":"module","module":"process","capability":"alive","params":{"name":"java"}},` +
-			`"value_type":"bool","kind":null,"unit":null,"window":null,"target":"self","tags":{},"description":null}`,
-		"custom.temp": `{"def_schema":1,"id":"custom.temp","interval_minutes":10,"timeout_seconds":30,` +
+			`"fields":{"value":{"value_type":"bool","kind":null,"unit":null,"window":null}},"target":"self","tags":{},"description":null}`,
+		"custom.temp": `{"def_schema":2,"id":"custom.temp","interval_minutes":10,"timeout_seconds":30,` +
 			`"source":{"type":"script","path":"` + abs("scripts/temp.sh") + `","args":["--zone","1"],` +
 			`"env":{"API_KEY":{"secret_file":"` + abs("secrets/web-auth") + `"}}},` +
-			`"value_type":"number","kind":"gauge","unit":"Cel","window":null,"target":"self","tags":{},"description":"機房溫度"}`,
+			`"fields":{"value":{"value_type":"number","kind":"gauge","unit":"Cel","window":null}},"target":"self","tags":{},"description":"機房溫度"}`,
 	}
 	for id, w := range want {
 		if got[id] != w {
@@ -139,7 +150,7 @@ func TestProjectRejectsUnrepresentable(t *testing.T) {
 id = "m1"
 interval_minutes = 1
 module = "http"
-capability = "status_code"
+capability = "response"
 params = { url = "https://wan.example.com/", since = 2026-01-02T03:04:05Z }
 `)
 	if _, err := Project(cfg); err == nil {

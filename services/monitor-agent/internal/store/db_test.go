@@ -115,20 +115,21 @@ func TestEpochOnlyOnCreate(t *testing.T) {
 	}
 }
 
-// schema v1 的 CHECK 與外鍵擋下違反條件式規則或缺定義的結果。
+// schema 的 CHECK 與外鍵擋下違反條件式規則或缺定義的結果。
 func TestSchemaRejectsInvalidResults(t *testing.T) {
 	d, _ := openNew(t, time.Now())
 	if _, err := d.db.Exec(`INSERT INTO definitions VALUES ('v1', 'a', x'7b7d', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	const ins = `INSERT INTO results (seq, agent_id, item_id, def_version, slot_at, observed_at,
-		status, skip_reason, duration_ms, value, error_summary) VALUES (?, 'a1', ?, 'v1', 0, 0, ?, ?, ?, ?, ?)`
+		status, skip_reason, duration_ms, "values", error_summary) VALUES (?, 'a1', ?, 'v1', 0, 0, ?, ?, ?, ?, ?)`
 	valid := []struct {
 		name                           string
 		item, status                   string
 		skip, dur, value, errorSummary any
 	}{
-		{"success", "a", "success", nil, 5, "", nil},
+		{"success", "a", "success", nil, 5, "{}", nil},
+		{"partial", "a", "partial", nil, 5, "{}", nil},
 		{"skipped", "a", "skipped", "previous_running", nil, nil, nil},
 		{"timeout with summary", "a", "timeout", nil, 100, nil, "killed"},
 	}
@@ -143,12 +144,14 @@ func TestSchemaRejectsInvalidResults(t *testing.T) {
 		skip, dur, value, errorSummary any
 	}{
 		{"skipped without reason", "a", "skipped", nil, nil, nil, nil},
-		{"skipped with duration", "a", "skipped", "concurrency_full", 3, nil, nil},
+		{"skipped with duration", "a", "skipped", "queue_expired", 3, nil, nil},
 		{"executed without duration", "a", "timeout", nil, nil, nil, nil},
 		{"reason on non-skipped", "a", "timeout", "previous_running", 3, nil, nil},
-		{"success without value", "a", "success", nil, 3, nil, nil},
-		{"value on failure", "a", "module_error", nil, 3, "1", nil},
-		{"summary on success", "a", "success", nil, 3, "1", "x"},
+		{"success without values", "a", "success", nil, 3, nil, nil},
+		{"partial without values", "a", "partial", nil, 3, nil, nil},
+		{"values on failure", "a", "module_error", nil, 3, "{}", nil},
+		{"summary on success", "a", "success", nil, 3, "{}", "x"},
+		{"summary on partial", "a", "partial", nil, 3, "{}", "x"},
 		{"negative duration", "a", "timeout", nil, -1, nil, nil},
 		{"missing definition", "b", "timeout", nil, 3, nil, nil},
 	}

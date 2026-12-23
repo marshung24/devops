@@ -13,7 +13,7 @@ id = "web.health"
 interval_minutes = 5
 timeout_seconds  = 20
 module = "http"
-capability = "status_code"
+capability = "response"
 params = { url = "https://wan.example.com/health?a=1&b=<x>", headers = { Authorization = { secret_file = "secrets/web-auth" } } }
 target = "web-frontend"
 tags   = { category = "app" }
@@ -22,12 +22,14 @@ tags   = { category = "app" }
 id = "app.queue"
 interval_minutes = 1
 module = "http"
-capability = "json_value"
-params = { url = "https://wan.example.com/stats", json_pointer = "/queue/depth" }
-value_type = "number"
-kind = "gauge"
-unit = "1"
-window = "instant"
+capability = "response"
+params = { url = "https://wan.example.com/stats", keyword = "ok", json_fields = { depth = { pointer = "/queue/depth", value_type = "number", kind = "gauge", unit = "1", window = "instant" }, raw = { pointer = "/queue", value_type = "json" } } }
+
+[[item]]
+id = "host.load"
+interval_minutes = 1
+module = "os"
+capability = "load"
 
 [[item]]
 id = "nifi.alive"
