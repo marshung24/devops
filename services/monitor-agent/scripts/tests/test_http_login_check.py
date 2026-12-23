@@ -47,6 +47,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.seen.append(('GET', self.path, None, self.headers.get('Authorization')))
+        if self.server.behave.get('trickle'):
+            self.send_response(200)
+            self.send_header('Content-Length', '100')
+            self.end_headers()
+            for _ in range(100):
+                self.wfile.write(b' ')
+                self.wfile.flush()
+                time.sleep(0.05)
+            return
         self._send(*self.server.behave['check'])
 
 
@@ -130,6 +139,25 @@ class LoginCheckTest(unittest.TestCase):
         t = time.monotonic()
         rc, out, _ = self.run_script(env=env)
         self.assertEqual((rc, out), (0, {'ok': False, 'stage': 'login', 'code': 'TIMEOUT'}))
+        self.assertLess(time.monotonic() - t, 1.0)
+
+    def test_actual_hides_secrets(self):
+        self.srv.behave['login'] = (200, {'status': 'ok', 'token': TOKEN, 'user': {'name': 'u@x'}})
+        out = self.run_script(extra=['--expect', '/token=x'])[1]
+        self.assertEqual(out, {'ok': False, 'stage': 'login', 'code': 'EXPECT:/token'})
+        out = self.run_script(extra=['--expect', '/user=x'])[1]
+        self.assertEqual(out, {'ok': False, 'stage': 'login', 'code': 'EXPECT:/user'})
+        self.srv.behave['check'] = (200, {'status': f'echo {TOKEN}', 'profile': {}})
+        self.assertNotIn('actual', self.run_script()[1])
+        self.srv.behave['check'] = (200, {'status': {'pw': 'a"b'}, 'profile': {}})
+        self.assertNotIn('actual', self.run_script(env=dict(ENV, LOGIN_PASSWORD='a"b'))[1])
+
+    def test_slow_body_bounded_by_deadline(self):
+        self.srv.behave['trickle'] = True
+        env = dict(ENV, MONITOR_AGENT_TIMEOUT_MS='1000')
+        t = time.monotonic()
+        rc, out, _ = self.run_script(env=env)
+        self.assertEqual((rc, out), (0, {'ok': False, 'stage': 'check', 'code': 'TIMEOUT'}))
         self.assertLess(time.monotonic() - t, 1.0)
 
     def test_connect_error(self):

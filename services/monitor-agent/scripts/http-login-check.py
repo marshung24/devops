@@ -10,6 +10,7 @@ import os
 import socket
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -87,10 +88,25 @@ def resolve(doc, ptr):
     return doc
 
 
-def short(v):
-    """實際值摘要：字串原樣、其他型別以 JSON 表示，最多 ACTUAL_MAX 字元。"""
+def short(v, secrets):
+    """實際值摘要：字串原樣、其他型別以 JSON 表示，最多 ACTUAL_MAX 字元；含任一機密時回 None 不輸出。"""
+    if any(x and x in t for t in strings(v) for x in secrets):
+        return None
     s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
     return s[:ACTUAL_MAX]
+
+
+def strings(v):
+    """逐一產出值內所有字串（含物件鍵）；在序列化前比對，避免 JSON 跳脫讓機密比不到。"""
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield k
+            yield from strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from strings(x)
 
 
 def make_opener(a):
@@ -107,9 +123,25 @@ def fetch_json(opener, req, deadline, stage):
     remain = deadline - time.monotonic()
     if remain <= 0:
         raise Fail(stage, 'TIMEOUT')
+    box = {}
+
+    def work():
+        try:
+            with opener.open(req, timeout=remain) as r:
+                box['body'] = r.read(MAX_BODY + 1)
+        except Exception as e:
+            box['err'] = e
+
+    # socket timeout 只限單次阻塞，慢速滴送仍可超過總期限；改以執行緒 join 限住整次請求
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(remain)
+    if t.is_alive():
+        raise Fail(stage, 'TIMEOUT')
     try:
-        with opener.open(req, timeout=remain) as r:
-            body = r.read(MAX_BODY + 1)
+        if 'err' in box:
+            raise box['err']
+        body = box['body']
     except urllib.error.HTTPError as e:
         raise Fail(stage, f'HTTP_{e.code}') from None
     except urllib.error.URLError as e:
@@ -133,15 +165,15 @@ def fetch_json(opener, req, deadline, stage):
         raise Fail(stage, 'BAD_JSON') from None
 
 
-def expect_all(doc, conds, stage):
-    """每個條件：該位置須為字串且等於預期值。"""
+def expect_all(doc, conds, stage, secrets):
+    """每個條件：該位置須為字串且等於預期值；不符時 actual 遮掉含機密（token、帳密）的值。"""
     for ptr, want in conds:
         try:
             got = resolve(doc, ptr)
         except KeyError:
             raise Fail(stage, f'EXPECT:{ptr}') from None
         if got != want:
-            raise Fail(stage, f'EXPECT:{ptr}', short(got))
+            raise Fail(stage, f'EXPECT:{ptr}', short(got, secrets))
 
 
 def run(a, user, password, timeout_s):
@@ -154,11 +186,12 @@ def run(a, user, password, timeout_s):
     req = urllib.request.Request(a.login_url, data=body, method='POST',
                                  headers={'Content-Type': 'application/json', 'Accept': 'application/json'})
     doc = fetch_json(opener, req, deadline, 'login')
-    expect_all(doc, a.expect, 'login')
     try:
         token = resolve(doc, a.token)
     except KeyError:
         token = None
+    secrets = [user, password] + ([token] if isinstance(token, str) else [])
+    expect_all(doc, a.expect, 'login', secrets)
     if not isinstance(token, str) or not token:
         raise Fail('login', 'NO_TOKEN')
 
@@ -166,7 +199,7 @@ def run(a, user, password, timeout_s):
     url = a.check_url.replace('{user}', urllib.parse.quote(user, safe=''))
     req = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'})
     doc = fetch_json(opener, req, deadline, 'check')
-    expect_all(doc, a.check_expect, 'check')
+    expect_all(doc, a.check_expect, 'check', secrets)
     for ptr in a.check_object:
         try:
             ok = isinstance(resolve(doc, ptr), dict)
