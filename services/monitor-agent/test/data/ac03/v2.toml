@@ -1,0 +1,18 @@
+# T01-TDAT03 v2：item_b 改 2 分、item_a 逾時 90 秒；只含項目，[agent]/[api] 由 test/at/lib.sh 的 set_config 接在前面
+
+[[item]]
+id = "item_a"
+interval_minutes = 1
+script = "/opt/ma-test/scripts/const42.sh"
+value_type = "number"
+timeout_seconds = 90
+kind = "gauge"
+unit = "1"
+
+[[item]]
+id = "item_b"
+interval_minutes = 2
+script = "/opt/ma-test/scripts/const42.sh"
+value_type = "number"
+kind = "gauge"
+unit = "1"

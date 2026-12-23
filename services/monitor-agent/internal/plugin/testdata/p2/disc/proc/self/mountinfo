@@ -1,0 +1,6 @@
+21 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+23 21 8:17 / /mnt/my\040disk rw,relatime shared:2 - xfs /dev/sdb1 rw
+24 21 8:1 /var/lib/docker/volumes /var/lib/docker/volumes rw,relatime - ext4 /dev/sda1 rw
+26 21 8:33 / /data rw,relatime - ext4 /dev/sdc1 rw
+27 26 0:50 / /data rw,relatime - tmpfs tmpfs rw,size=1024k
+28 21 0:51 / /srv rw,relatime shared:3 - btrfs /dev/sdd rw

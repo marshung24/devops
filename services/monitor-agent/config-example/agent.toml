@@ -1,0 +1,20 @@
+# agent.toml：收集器設定檔範例；欄位、預設值與規則見 services/monitor-agent/README.md〈設定〉
+# 相對路徑以本檔所在目錄為基準；帳密一律以 { secret_file = "<路徑>" } 引用，不得寫明文
+[agent]
+id        = "agent-01"
+state_dir = "/var/lib/monitor-agent"
+
+[api]
+tls_cert_file = "tls/agent.crt"
+tls_key_file  = "secrets/agent.key"
+token_file    = "secrets/api-token"
+
+[[item]]
+id = "web.health"
+interval_minutes = 5
+timeout_seconds  = 20
+module = "http"
+capability = "response"
+params = { url = "https://wan.example.com/health", headers = { Authorization = { secret_file = "secrets/web-auth" } } }
+target = "web-frontend"
+tags   = { category = "app" }

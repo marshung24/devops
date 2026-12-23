@@ -1,0 +1,70 @@
+# T02-TDAT02 首期設定組：config-example/agent.toml 的項目、T01-TDAT03 v1、首期 os 量所屬的每個能力各一（/、eth0）
+# 只含項目與 [exec]，[agent]/[api] 由 test/at/lib.sh 的 set_config 接在前面；用於 T02-TC08（本期能力名首期執行檔不認得，該測項不再適用）
+# 同格點到期的項目多，調高名額讓各項同時執行；收集器層級欄位不進有效定義
+
+[exec]
+max_concurrency = 32
+
+[[item]]
+id = "web.health"
+interval_minutes = 5
+timeout_seconds  = 20
+module = "http"
+capability = "response"
+params = { url = "https://wan.example.com/health", headers = { Authorization = { secret_file = "secrets/web-auth" } } }
+target = "web-frontend"
+tags   = { category = "app" }
+
+[[item]]
+id = "item_a"
+interval_minutes = 1
+script = "/opt/ma-test/scripts/const42.sh"
+value_type = "number"
+kind = "gauge"
+unit = "1"
+
+[[item]]
+id = "item_b"
+interval_minutes = 5
+script = "/opt/ma-test/scripts/const42.sh"
+value_type = "number"
+kind = "gauge"
+unit = "1"
+
+[[item]]
+id = "os.cpu_usage"
+interval_minutes = 1
+module = "os"
+capability = "cpu_usage"
+
+[[item]]
+id = "os.memory"
+interval_minutes = 1
+module = "os"
+capability = "memory"
+
+[[item]]
+id = "os.filesystem"
+interval_minutes = 1
+module = "os"
+capability = "filesystem"
+params = { path = "/" }
+
+[[item]]
+id = "os.load"
+interval_minutes = 1
+module = "os"
+capability = "load"
+
+[[item]]
+id = "os.uptime_seconds"
+interval_minutes = 1
+module = "os"
+capability = "uptime_seconds"
+
+[[item]]
+id = "os.net_stats"
+interval_minutes = 1
+module = "os"
+capability = "net_stats"
+params = { interface = "eth0" }
