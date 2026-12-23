@@ -103,6 +103,20 @@
 - **建置方式**：以 docker 多階段建置，`docker build --output` 匯出產物，需要 BuildKit。未採 `docker run -v` 掛載原始碼，因在掛 docker socket 的環境中 bind mount 來源會被解成宿主路徑而失敗。
 - **編譯條件**：所有套件都須能在 `CGO_ENABLED=0` 下編出三個目標平台，選用第三方套件時以此為前提，執行檔因此不依賴 glibc。未採 cgo 版 SQLite，因會綁住 glibc 版本與交叉編譯工具鏈。版本與 commit 由 `-X` 寫入各 `main` 套件，再由 `main` 傳給下層。
 
+### 外部依據
+
+下列選案依賴的官方資料與查證版本；升級 Go、依賴套件或平台下限時重查對應來源。
+
+| 來源 | 查證版本與日期 | 支撐的選案 | 重查時機 |
+|------|----------------|------------|----------|
+| Go 發行紀錄、Go 1.27 release notes、Go wiki MinimumRequirements | 2026-12-04 | Go 版本、支援期與平台下限（本節〈Go 版本〉） | 新版 Go 發布、改平台下限 |
+| `modernc.org/sqlite` 套件說明 | v1.64.0，2026-12-04 | 免 cgo SQLite 驅動的平台支援與鎖模式（〈儲存〉） | 升級驅動或 Go |
+| SQLite 官方 `pragma.html`、`autoinc.html` | 2026-12-04 | WAL 下 `synchronous` 的持久性、`user_version`、序號配發（〈儲存〉） | 改 PRAGMA 或序號策略 |
+| `github.com/ebitengine/purego` README 與 `go.mod` | v0.11.3，2026-12-04 | macOS 免 cgo 呼叫系統程式庫（〈Plugin 層〉） | 升級 purego 或 Go |
+| gopsutil v4 的 `cpu_darwin.go`、`mem_darwin.go`、`net_darwin.go`；Apple `system_cmds` 的 `vm_stat.c` | gopsutil v4.26.11，2026-12-04 | macOS CPU、記憶體、網卡取值方式與比對基準；只作參照、不是依賴（〈Plugin 層〉） | 改 macOS 取值實作 |
+| `github.com/BurntSushi/toml` | v1.6.0，2026-12-04 | 設定檔解析與錯誤位置（〈設定契約〉） | 升級套件 |
+| systemd.exec 手冊 `RuntimeDirectory=` | 2026-12-04 | Linux 鎖目錄由 systemd 建立（服務 README〈安裝與平台清冊〉） | 改平台下限 |
+
 ## Daemon：生命週期
 
 程式在 `internal/daemon`（`Main` 命令列、`Run` 組裝與主迴圈、`acquireLock` 單一實例鎖）；`cmd/monitor-agent` 只把參數與建置版本交給 `Main`。命令列與 exit code 見 [services/monitor-agent/README.md](../../services/monitor-agent/README.md)〈安裝與平台清冊〉。
@@ -142,7 +156,7 @@
 - **結果判定與寫入**（`RunExecutor`，執行狀態只在此判定）：項目有 script 路徑時經 `RunScript` 執行，否則經 `CallModule`；判定後經暫存 `Append` 寫入一筆，每個格點最多一筆。依序取第一個成立的條件，判定不看值的內容、不套門檻：
   - script：無法啟動 `start_failed` → 逾時 `timeout` → stdout 超限 `output_too_large` → 被信號終止 `nonzero_exit` → exit 非 0 `nonzero_exit` → exit 0 時型別字面合格為 `success`、不合格為 `type_mismatch`。
   - 模組：期限到仍未返回 `timeout`。整次失敗的 `error`、`unsupported`、`no_baseline` 依序為 `module_error`、`unsupported`、`no_baseline`，`error_summary` 取 Outcome 的 summary。逐欄結果先核對欄位：欄位集合須恰為有效定義的欄位表，只有 `value` 欄帶值，否則記 `module_error`、摘要 `module_error: outcome fields mismatch`；`values` 序列化超過 64 KiB 記 `module_error`、摘要 `module_error: values_too_large`。通過後全欄 `value` 為 `success`、部分為 `partial`，兩者 `values` 都含全欄；無一欄 `value` 時依〈結果紀錄與定義保存〉的全欄未成功規則。模組值型別由模組介面保證，不再驗。
-  - 型別字面：先去掉 stdout 尾端全部 `\n`、`\r`；bool 再去前後 ASCII 空白後須為 `1`、`0`、`true`、`false`，記為 `true`／`false`；number 再去空白後須符合 RFC 8259 number 文法，記原字面、不轉浮點數；text 須為合法 UTF-8，記原文；json 須為單一合法 JSON 值，記原文不重排。
+  - 型別字面的合格條件與記錄值見服務 README〈自訂 script 規約〉的型別字面表。
   - 只有 `success`、`partial` 記 `values`，script 的 `success` 寫成單欄 `{"value": {"status": "success", "value": <字面>}}`；其餘實際執行者都有 `error_summary`：script 為 stderr 摘要，模組見上。被信號終止加一行信號名，逾時與無法啟動加一行固定說明（無法啟動另附啟動錯誤）。`duration_ms` 為單調時鐘耗時無條件捨去到毫秒；略過者 `observed_at` 取判定時刻、`duration_ms` 為空。
   - 停機取消的輪次視同被打斷，不寫入。寫入失敗這筆即遺失、不重試，失敗次數由暫存用量統計累計；寫入回 `canceled` 不算失敗。log 只在寫入轉為失敗（`store_unavailable`、`store_corrupt`）與恢復成功時各記一次 warn；其他被暫存拒收的代碼表示上游缺陷，逐筆記 warn。
 - **reload 調和**：只重排週期改變或新增的項目；刪除的項目停止排程，執行中的輪次照舊完成並帶舊版本；其餘項目沿用原迴圈與格點。每個輪次在派工當下綁定生效快照，結果帶該快照的 `def_version`。
@@ -162,7 +176,7 @@
   - `modules[]`：每個模組名稱一列，依名稱排序，自訂 script 合為 `script`；進過生效設定的模組就列出，reload 不刪。`runs_total`（實際執行次數，略過不算）、`errors_total`（`success`、`partial`、`unsupported`、`no_baseline` 以外的執行）、`timeouts_total`、`duration_ms_sum`、`duration_ms_last`，平均由讀方相除。
   - 暫存：`storage.usage`（暫存 `Usage` 原樣嵌入，欄位見〈儲存〉）、`storage.writable`、`storage.probed_at`（未探測過皆為 null）。
   - 不含項目參數、環境變數、script 參數與任何 stdout、stderr。
-- **統計來源**：執行器的每筆結果（含略過）寫入暫存前都經健康彙整，寫入失敗的結果照樣計入，停機取消的不計；已移出生效設定的項目，其遲到結果不再計入。寫入失敗次數由暫存 `Usage` 累計，不另計。
+- **統計來源**：執行器的每筆結果（含略過）在暫存寫入返回後計入健康彙整，寫入失敗的結果照樣計入，停機取消的不計；寫入阻塞期間統計尚未更新，新鮮度仍依先前成功紀錄與當下時間計算；已移出生效設定的項目，其遲到結果不再計入。寫入失敗次數由暫存 `Usage` 累計，不另計。
 - **新鮮度**：只看最近一次成功，逾時、失敗、略過都不會讓項目變新鮮。`staleAfter = 2 × 週期 + 逾時`（容許漏一輪，加上一次最長執行）。
   - 有成功紀錄：距最近一次成功 ≤ `staleAfter` 為 `fresh`，否則 `stale`。
   - 沒有成功紀錄：距 `tracked_since` ≤ `staleAfter` 為 `pending`，否則 `stale`。`tracked_since` 是項目進入生效設定的時刻（啟動時即程序啟動時刻），reload 不重設；週期或逾時改了就用新值計算。
@@ -214,7 +228,7 @@
 - **OS 取值自行實作**：Linux 直讀 `/proc`，macOS 用 `golang.org/x/sys/unix` 的 sysctl、`golang.org/x/net/route` 與 purego。未採 gopsutil v4 整包，因其 macOS 網卡計數會開子程序執行 `netstat`，而內建模組不得產生子程序；Linux 缺 MemAvailable 時它以估算值補上，違反不記假值。gopsutil 只作實作參照。
 - **模組介面**：內建模組與收集器同程序執行，一律經註冊表（`internal/plugin` 的 `Registry`）呼叫，不直接呼叫模組。
   - `Validate`：Config 層驗證模組項目時呼叫，回逐項錯誤 `{param, reason}`。純函式，不建立模組、不做 I/O，`reason` 不回顯參數值。
-  - `Collect`：Daemon 層在項目到點時呼叫，ctx 期限等於項目逾時，可並行呼叫。Outcome 二擇一：整次失敗 `{kind, summary}`，kind 為 `error`、`unsupported`、`no_baseline`（目標不存在、連線失敗、panic、首次無基準等）；或逐欄結果，涵蓋該能力全部欄位、不缺不多，每欄 kind 為 `value`、`unsupported`、`no_baseline`、`type_mismatch`、`error`。只有 `value` 欄帶值，值一律為字串字面；其餘帶 `<reason>: <訊息>` 摘要，上限 1,024 bytes，不帶 0 或預設值。映射見〈Daemon：排程與執行〉結果判定；ctx 已結束者由 Daemon 層判 `timeout`。
+  - `Collect`：Daemon 層在項目到點時呼叫，ctx 在項目逾時到時被取消（以單調時鐘計時，ctx 不帶 Deadline，模組不得以 `ctx.Deadline()` 安排剩餘時間），可並行呼叫。Outcome 二擇一：整次失敗 `{kind, summary}`，kind 為 `error`、`unsupported`、`no_baseline`（目標不存在、連線失敗、panic、首次無基準等）；或逐欄結果，涵蓋該能力全部欄位、不缺不多，每欄 kind 為 `value`、`unsupported`、`no_baseline`、`type_mismatch`、`error`。只有 `value` 欄帶值，值一律為字串字面；其餘帶 `<reason>: <訊息>` 摘要，上限 1,024 bytes，不帶 0 或預設值。映射見〈Daemon：排程與執行〉結果判定；ctx 已結束者由 Daemon 層判 `timeout`。
   - 一次讀取：同一次 `Collect` 內每個必要來源最多讀一次；不同來源不承諾同一瞬間，不跨項目共用讀取。
   - `Reconcile`：每次設定生效後、派出新世代的呼叫前，傳入新快照的世代與全部模組項目。
   - `Close`：停機時呼叫。
@@ -420,6 +434,7 @@
 
 - **自動化測試**：單元、整合與容器化驗收測試都在開發機 docker 上以 Linux x86_64 執行。
 - **實機**：實機驗證只排 Linux x86_64，操作手冊見 [services/monitor-agent/test/REALMACHINE.md](../../services/monitor-agent/test/REALMACHINE.md)。已在兩台主機通過：OS 各能力（含只支援 Linux 者）與同窗口系統指令在容差內、範本項目都取得到原始值、探索清單等於獨立算出的預期集合，以及與既有外部探測同時段的 NiFi、HTTP、登入結果一致。安裝常駐與不干擾主機兩項尚未實機執行，完成前視同未驗證。
+- **交付物人工審查**：服務 README 逐能力列出參數、副作用、成本與平台支援，以及 repo 不含部署環境資訊，兩者的自動檢查（能力目錄與 README 一致性測試、部署識別掃描）已通過；人工閱讀審查尚未完成。
 - **Linux ARM64 與 macOS arm64**：只驗過建置與不依賴平台的單元測試。安裝、常駐與 OS 取值都未經實機驗證，macOS 13 啟動與 purego 取值也包含在內。Linux 限定能力在 macOS 回 `unsupported`，只在 Linux 上注入平台 `darwin` 驗過。
 - **重開機後自動啟動**：不在實機驗證範圍。實機只排驗服務已設為開機啟動，以及被強制結束後自動重啟，兩者都屬上述尚未執行的安裝常駐。
 - **Linux 核心下限 3.10**：依 Go 官方需求確認，未在該版核心實機執行。舊核心已知的差異只有缺 MemAvailable，已用假的 meminfo 驗過紀錄為 `partial`：`memory` 的 `available_bytes`、`used_percent` 為 `unsupported`，其餘欄照常。

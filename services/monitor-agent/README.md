@@ -84,7 +84,7 @@ Linux `aarch64` 與 macOS `arm64` 只驗過建置與不依賴平台的單元測�
    [ -n "$p" ] && sudo install -m 0755 "dist/$p/monitor-agent" /usr/local/bin/monitor-agent
    ```
 
-4. 設定：把 `config-example/agent.toml` 複製成設定目錄下的 `agent.toml`（擁有者 root、`0644`），改 `agent.id` 與項目；macOS 另把 `agent.state_dir` 改成 `/usr/local/var/monitor-agent`。再依〈API 與測試工具〉的「憑證、token 與白名單」產生 TLS 與 token，權限規則見〈設定〉的檔案權限。
+4. 設定：把 `config-example/agent.toml` 複製成設定目錄下的 `agent.toml`（擁有者 root、`0644`），改 `agent.id` 與項目，範例項目引用的 secret 檔（如 `secrets/web-auth`）要建好或連同項目刪掉，缺檔會以 `secret_unreadable` 啟動失敗；macOS 另把 `agent.state_dir` 改成 `/usr/local/var/monitor-agent`。再依〈API 與測試工具〉的「憑證、token 與白名單」產生 TLS 與 token，權限規則見〈設定〉的檔案權限。
 5. 放服務檔並啟用：
 
    ```sh
@@ -632,7 +632,7 @@ value_type = "json"
 
 - **上限語意**：每次寫入（結果寫入、定義保存）與啟動時，先刪觀測時間早於 `store.max_age_hours` 的結果，再在已用頁位元組超過 `store.max_mb` 時繼續刪；兩者都只從最舊序號往後連續刪，遇到第一筆未過期就停，所以剩下的序號連續。已用位元組含結果、定義與索引，不含 `-wal`、`-shm`。被刪結果所引、且不在生效中的舊版定義一併釋放。
 - **容不下定義**：結果刪光後生效中的定義仍超過 `max_mb` 時，該次寫入整個回捲並回 `capacity_exceeded`；reload 時新版不啟用、沿用舊設定，啟動時則啟動失敗。調高 `max_mb` 或減少項目後重試。調低 `max_mb` 後重啟，啟動時的檢查會把用量收回新上限內。
-- **磁碟占用估算**：不做 VACUUM，刪除留下的空頁給後續寫入重用，所以 `store.db` 停在 `max_mb` 附近、不會再長。`-wal` 在提交後截回 8 MiB 內，`-shm` 為數十 KB。規劃磁碟時預留 `max_mb` 加上約 8 MiB 與少量餘裕。保留時間依觀測時刻判定，主機時鐘大幅回撥時會多留或多丟。
+- **磁碟占用估算**：不做 VACUUM，刪除留下的空頁給後續寫入重用，所以 `store.db` 停在 `max_mb` 附近、不會再長。`-wal` 平時在 checkpoint 後截回 8 MiB 內，`-shm` 為數十 KB，規劃磁碟時預留 `max_mb` 加上約 8 MiB 與少量餘裕；外部程式（如以 `sqlite3` 檢視）長時間持有讀取交易時 checkpoint 無法完成，`-wal` 會持續變大，讀取交易結束後於下一次成功 checkpoint 時回收。保留時間依觀測時刻判定，主機時鐘大幅回撥時會多留或多丟。
 - **缺口**：被上限刪掉、中央尚未確認的序號區間，由下一次取批以 pending_gap（起訖序號與筆數）交出；丟棄筆數累計在 dropped_total，隨世代保存。健康資訊的 `storage.usage` 帶 records、used_bytes、pending_gap_count、dropped_total 與 oldest_observed_at，都是記憶體計數，讀取時不碰檔案。
 - **寫入失敗**：磁碟滿、唯讀或 IO 錯誤時該筆回捲、不耗用序號，下次照常重試；`storage.usage` 的 last_write_ok 轉為 false、write_failures 加 1（自程序啟動起累計），last_error 為 `disk_full`、`read_only`、`io_error`、`corrupt` 之一，下一次成功寫入後恢復。目錄權限被改掉時已開啟的檔案仍寫得進去，要看健康資訊的背景探測。
 - **損毀時的處置**：開檔或寫入回 `store_corrupt` 時不自動重建，以免暫時性錯誤丟掉未確認資料。確認無法修復後停服務，把 `store.db` 與同名 `-wal`、`-shm` 移出 `state_dir`，再啟動即建新檔與新世代；舊檔中未確認的資料不會再交給中央，需要時另以 `sqlite3` 檢視。
@@ -733,5 +733,6 @@ monitor-agent-pull --url https://agent.lan.example.com:9851 --token-file ./token
 | 改了設定但沒生效 | 健康 API 的 `config.last_reload` 與 `config.active_version` | `restart_required` 表示改到收集器層級欄位或憑證、token，要重啟；其他代碼依〈設定〉修正後再 reload |
 | 項目一直 `stale` 或記 `skipped` | 健康 API `items[]` 的 `last_status`、`running`、`queued` 與 `scheduler.queued`、`oldest_queued_ms`，以及中央取得紀錄的 `skip_reason` | `previous_running`：上一輪還沒結束（執行中或仍在排隊），查 script 或模組為何逾時，必要時調高逾時或週期；`queue_expired`：排隊到下一個格點仍未輪到，表示名額長期不足或被卡住的呼叫占著，調高 `exec.max_concurrency` 或縮短耗時 |
 | 中央取不到資料 | 從中央所在主機讀健康 API，看 HTTP 狀態與錯誤代碼（〈API 與測試工具〉） | 403、401 依〈憑證、token 與白名單〉處理；連不上時先查網路路徑，資料會留在暫存，路徑恢復後補取，超過〈暫存上限〉才會丟舊並以缺口回報 |
-| `storage.writable` 或 `storage.usage.last_write_ok` 為 false | `storage.usage.last_error` | 依〈暫存上限〉的寫入失敗與損毀處置 |
+| `storage.usage.last_write_ok` 為 false | `storage.usage.last_error` | 依〈暫存上限〉的寫入失敗與損毀處置 |
+| `storage.writable` 為 false、`last_write_ok` 為 true | 先等下一次背景探測（約每分鐘一次；`last_write_ok` 可能先恢復），仍為 false 再查狀態目錄的擁有者、權限與是否唯讀掛載（背景探測在該目錄建立並刪除 `.write-probe`，失敗不更新 `last_error`） | 改回收集器帳號可寫；已開啟的暫存檔可能仍寫得進去，不代表目錄正常 |
 | macOS 的 CPU 或記憶體能力記 `unsupported` | 該筆的 `error_summary` | 註明符號解析失敗時屬已知限制（docs〈Plugin 層〉的 macOS CPU 與記憶體），其他能力不受影響 |

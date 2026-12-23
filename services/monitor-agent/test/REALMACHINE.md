@@ -234,7 +234,7 @@ sudo mv "$C/agent.toml.tc11bak" "$C/agent.toml" && mrestart
 
 ## 第三期（T03-TC01、TC03、TC02）
 
-> 何時讀：E-LX 要跑第三期實機測項時。測項定義與判準在測試計畫 T03，這裡寫每步的指令、要存的輸出與清理。只限 Linux。第二期的取值改由本章以多值能力重跑，舊能力名在本期版本已不存在。
+> 何時讀：E-LX 要跑第三期實機測項時。這裡寫每步的指令、要存的輸出、判定與清理。只限 Linux。第二期的取值改由本章以多值能力重跑，舊能力名在本期版本已不存在。
 
 **順序**：每台 準備 → T03-TC01 → T03-TC03；有 watcher 對照對象的主機再跑 T03-TC02 → 第三期清理。三項共用一次安裝，不在測項之間移除。
 
@@ -271,9 +271,8 @@ sudo mv "$C/agent.toml.tc11bak" "$C/agent.toml" && mrestart
    ```
 
    主機量在格點讀、net 在格點前 1 秒與後 3 秒；counter 與動態值在格點前 1 秒與後 3 秒各讀一次，其餘在格點讀。輸出有 `NOTE 未滿 3 輪紀錄` 時再 `PULL t3tc01` 後重跑 compare，自重啟起 6 分鐘仍未滿即判 FAIL；`RESULT RERUN` 以新輸出目錄重跑本步。
-2. **範本落點**（E-BLD）：取回 `$R`，母體同 T02-TC01 步驟 3 所列 key；每個 key 依 D02-DAT01 的列經 D03-DAT02 換成能力與欄位，該欄在本步 1 或 T03-TC03 的紀錄中要有 `success` 值，結果寫入報告並與 T02-TC01 EXP3 的覆蓋對照。
 
-**判定**：`t3tc01-compare.txt` exit 0——EXP1 逐欄在容差內；EXP3 全部紀錄為 `success` 或 `partial`、無 `skipped`，`partial` 只出現在速率檔不可讀的 `net_info.speed_mbps` 或缺 MemAvailable 的 `memory` 兩欄；EXP4 counter 欄定義與不下降（README 重設來源另人工核對）；EXP5 有效定義 `fields` 與能力欄位一致。範本落點見本步 2。
+**判定**：`t3tc01-compare.txt` exit 0——EXP1 逐欄在容差內；EXP3 全部紀錄為 `success` 或 `partial`、無 `skipped`，`partial` 只出現在速率檔不可讀的 `net_info.speed_mbps` 或缺 MemAvailable 的 `memory` 兩欄；EXP4 counter 欄定義與不下降（README 重設來源另人工核對）；EXP5 有效定義 `fields` 與能力欄位一致。
 
 ### T03-TC03 — 探索元素以新能力取值
 
@@ -304,9 +303,9 @@ sudo mv "$C/agent.toml.tc11bak" "$C/agent.toml" && mrestart
 
 ### T03-TC02 — watcher 同時段對照
 
-**前置**：同 T02-TC03——watcher 主機的 `.env` 與收集器主機的 secret 檔由負責人授權取得；應用值（URL、PG ID、帳號）只寫主機設定，帳密只寫設定目錄下的 secret 檔（收集器帳號擁有、`0600`），🚫 不進 repo、報告或測項輸出。`http-login-check.py` 依 README〈隨附 script〉安裝。
+**前置**：watcher 主機的 `.env` 與收集器主機的 secret 檔由負責人授權取得；應用值（URL、PG ID、帳號）只寫主機設定，帳密只寫設定目錄下的 secret 檔（收集器帳號擁有、`0600`），🚫 不進 repo、報告或測項輸出。`http-login-check.py` 依 README〈隨附 script〉安裝。
 
-1. **項目**：依 D02-DAT02 經 D03-DAT02 換成下列項目（id 與欄位為 `test/tools/watchercompare.sh` 的對照鍵），`setitems` 後 reload，健康 API 的 `config.last_reload.result` 為 `ok`、log 無驗證錯誤：
+1. **項目**：下列項目（id 與欄位為 `test/tools/watchercompare.sh` 的對照鍵，配對與一致判準寫在該腳本開頭），`setitems` 後 reload，健康 API 的 `config.last_reload.result` 為 `ok`、log 無驗證錯誤：
 
    | id | 來源 |
    |----|------|
@@ -318,10 +317,10 @@ sudo mv "$C/agent.toml.tc11bak" "$C/agent.toml" && mrestart
    | `wc.login` | `http-login-check.py`，週期 5 分；其餘 1 分 |
 
 2. **取樣**：記開始時刻（UTC），跑 ≥ 60 分鐘後 `PULL t3tc02`；1 分鐘項目各 ≥ 30 筆、登入 ≥ 8 筆有回應的紀錄才結束，不足就延長。記結束時刻。
-3. **watcher 匯出**（watcher 主機，唯讀）：同 T02-TC03 步驟 3，輸出 `watcher.jsonl`。
+3. **watcher 匯出**（watcher 主機，唯讀）：在 watcher 的 compose 目錄以唯讀方式匯出 `probe_result`，輸出 `watcher.jsonl`。
 
    ```sh
-   cd ~/hes-proxy-watcher && docker compose exec -T watcher python3 -c '
+   cd <watcher 的 compose 目錄> && docker compose exec -T watcher python3 -c '
    import json, sqlite3, sys
    c = sqlite3.connect("file:/data/watcher.db?mode=ro", uri=True); c.row_factory = sqlite3.Row
    for r in c.execute("SELECT target, started_at, duration_ms, ok, http_status, stage, error_code, summary FROM probe_result"
