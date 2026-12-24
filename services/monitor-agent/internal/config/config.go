@@ -51,6 +51,7 @@ type Config struct {
 	API   API
 	Store Store
 	Exec  Exec
+	Relay Relay
 	Items []Item
 }
 
@@ -79,6 +80,22 @@ type Store struct {
 type Exec struct {
 	MaxConcurrency        int
 	DefaultTimeoutSeconds int
+}
+
+// Relay 是 [relay] 區段（D04-IF01）；Enabled 為 false 時其餘欄位只做過格式檢查、不生效
+type Relay struct {
+	Enabled    bool
+	AllowCIDRs []netip.Prefix
+	TokenFile  string
+	Targets    []RelayTarget
+}
+
+// RelayTarget 是一個 [[relay.target]]：標籤 → 上游 base URL；CA 由載入驗證讀入，CAFile 為空表示用系統 CA
+type RelayTarget struct {
+	Tag    string
+	URL    string
+	CAFile string
+	CA     []byte
 }
 
 // Item 是一個 [[item]]；Module 與 Script 恰有一個非空。

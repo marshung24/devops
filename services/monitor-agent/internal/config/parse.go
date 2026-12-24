@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -26,13 +27,20 @@ var (
 
 // 各區段允許的鍵
 var (
-	topKeys   = []string{"agent", "api", "store", "exec", "item"}
+	topKeys   = []string{"agent", "api", "store", "exec", "relay", "item"}
 	agentKeys = []string{"id", "state_dir"}
 	apiKeys   = []string{"listen", "allow_cidrs", "tls_cert_file", "tls_key_file", "token_file"}
 	storeKeys = []string{"max_mb", "max_age_hours"}
 	execKeys  = []string{"max_concurrency", "default_timeout_seconds"}
 	itemKeys  = []string{"id", "interval_minutes", "timeout_seconds", "module", "capability", "params", "script",
 		"args", "env", "value_type", "kind", "unit", "window", "target", "tags", "description"}
+)
+
+// [relay] 的鍵與標籤格式（D04-IF01）
+var (
+	relayKeys       = []string{"enabled", "allow_cidrs", "token_file", "target"}
+	relayTargetKeys = []string{"tag", "url", "ca_file"}
+	relayTagPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 )
 
 const envReservedPrefix = "MONITOR_AGENT_"
@@ -80,6 +88,8 @@ func Parse(path string, data []byte) (*Config, []Error) {
 	cfg.Exec.MaxConcurrency = exec.intRange("max_concurrency", 8, 1, 64)
 	cfg.Exec.DefaultTimeoutSeconds = exec.intRange("default_timeout_seconds", 30, 1, 3600)
 
+	cfg.Relay = c.relay(cfg, top.section("relay", relayKeys))
+
 	// 項目：逐項檢查後再比對 id 重複
 	seen := map[string]bool{}
 	for _, t := range top.tables("item") {
@@ -93,6 +103,67 @@ func Parse(path string, data []byte) (*Config, []Error) {
 		cfg.Items = append(cfg.Items, it)
 	}
 	return cfg, c.errs
+}
+
+// relay 檢查 [relay]（D04-IF01）：關閉時其餘鍵可省、有填仍檢查格式；啟用時白名單、token 與至少一個上游必填
+func (c *checker) relay(cfg *Config, t *table) Relay {
+	r := Relay{
+		Enabled:    t.boolean("enabled"),
+		AllowCIDRs: t.cidrs("allow_cidrs"),
+		TokenFile:  c.absOrEmpty(cfg, t.path("token_file", false)),
+	}
+	_, hasCIDRs := t.m["allow_cidrs"]
+	switch {
+	case r.Enabled && !hasCIDRs:
+		t.fail(CodeMissingField, "allow_cidrs", "required when relay is enabled")
+	case r.Enabled && isEmptyArray(t.m["allow_cidrs"]):
+		t.fail(CodeInvalidValue, "allow_cidrs", "must not be empty when relay is enabled")
+	}
+	if _, ok := t.m["token_file"]; r.Enabled && !ok {
+		t.fail(CodeMissingField, "token_file", "required when relay is enabled")
+	}
+	targets, hasTargets := t.m["target"]
+	switch {
+	case r.Enabled && !hasTargets:
+		t.fail(CodeMissingField, "target", "at least one target is required when relay is enabled")
+	case hasTargets && isEmptyArray(targets):
+		t.fail(CodeInvalidValue, "target", "must have at least one target")
+	}
+	seen := map[string]bool{}
+	for _, tt := range t.tables("target") {
+		tt.unknownKeys(relayTargetKeys)
+		rt := RelayTarget{
+			Tag:    tt.pattern("tag", true, relayTagPattern),
+			URL:    tt.upstreamURL("url"),
+			CAFile: c.absOrEmpty(cfg, tt.path("ca_file", false)),
+		}
+		if rt.Tag != "" {
+			if seen[rt.Tag] {
+				tt.fail(CodeDuplicateID, "tag", "relay target tag is not unique")
+			}
+			seen[rt.Tag] = true
+		}
+		if rt.CAFile != "" && strings.HasPrefix(rt.URL, "http://") {
+			tt.fail(CodeInvalidValue, "ca_file", "applies only to an https upstream")
+		}
+		r.Targets = append(r.Targets, rt)
+	}
+	return r
+}
+
+// upstreamURL 檢查轉送上游：http 或 https、有主機，不帶 userinfo、query 與 fragment；不符記 invalid_value 並回空字串
+func (t *table) upstreamURL(k string) string {
+	s := t.str(k, true, "")
+	if !t.isString(k) {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(s, "#") {
+		t.fail(CodeInvalidValue, k, "must be http:// or https://host[:port][/path] without userinfo, query or fragment")
+		return ""
+	}
+	return s
 }
 
 // item 檢查一個 [[item]]：來源二擇一、條件式必填、只限某來源的欄位與語意欄位
@@ -363,6 +434,30 @@ func (t *table) intRange(k string, def, min, max int) int {
 		return def
 	}
 	return int(n)
+}
+
+// boolean 取布林鍵，省略或型別不符為 false
+func (t *table) boolean(k string) bool {
+	v, ok := t.m[k]
+	if !ok {
+		return false
+	}
+	b, isBool := v.(bool)
+	if !isBool {
+		t.fail(CodeInvalidType, k, "must be a boolean")
+	}
+	return b
+}
+
+// isEmptyArray 判定值為空陣列（table 陣列或一般陣列）
+func isEmptyArray(v any) bool {
+	switch a := v.(type) {
+	case []any:
+		return len(a) == 0
+	case []map[string]any:
+		return len(a) == 0
+	}
+	return false
 }
 
 // strings 取字串陣列，至多 max 個（max < 0 不限）
