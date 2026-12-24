@@ -131,7 +131,7 @@ monitor-agent version
 **檔案佈局**
 
 - 只有一個設定檔，路徑由 `monitor-agent run --config <path>` 給定，不設平台預設路徑。
-- 頂層只准有 `[agent]`、`[api]`、`[store]`、`[exec]` 四個區段與 `[[item]]` 陣列；未定義的鍵一律報錯。
+- 頂層只准有 `[agent]`、`[api]`、`[store]`、`[exec]`、`[relay]` 五個區段與 `[[item]]` 陣列；未定義的鍵一律報錯。
 - 相對路徑一律以設定檔所在目錄為基準。
 - 整數欄位填小數（如 `0.5`）視為型別錯誤。
 
@@ -150,6 +150,13 @@ monitor-agent version
 | `store.max_age_hours` | int | 72 | 1～8760 |
 | `exec.max_concurrency` | int | 8 | 1～64；內建模組與 script 合計 |
 | `exec.default_timeout_seconds` | int | 30 | 1～3600 |
+| `relay.enabled` | bool | `false` | 轉送開關，用法見〈轉送〉；關閉時其餘 `relay.*` 可省，有填仍檢查格式但不讀檔 |
+| `relay.allow_cidrs` | string array | 啟用時必填、非空 | 轉送的來源白名單，與 `api.allow_cidrs` 無關；每項為 IPv4 或 IPv6 CIDR |
+| `relay.token_file` | path | 啟用時必填 | 轉送 token（secret 檔）；規則同 `api.token_file`，內容不得與 API token 相同 |
+| `relay.target` | array of table | 啟用時至少一項 | `[[relay.target]]`，每項 `tag`、`url`、`ca_file` |
+| `relay.target.tag` | string | 必填 | `^[a-z0-9][a-z0-9_-]{0,31}$`，區段內唯一 |
+| `relay.target.url` | string | 必填 | 上游 base URL：`http://` 或 `https://host[:port][/path]`；不得帶 userinfo、query、fragment |
+| `relay.target.ca_file` | path | 選填 | 只用於 https 上游；PEM，有填時只信它，否則用系統 CA |
 
 同一格點到期的項目超過 `exec.max_concurrency` 時依 item_id 排隊，名額收回就出隊執行；到下一個格點仍未輪到的輪次記 `skipped`（`queue_expired`）。依同時到期的項目數與耗時設定此值，週期互為倍數的項目（如 1 與 5 分鐘）會在同一格點同時到期；健康 API 的 `scheduler.queued`、`oldest_queued_ms` 顯示排隊現況。
 
@@ -187,9 +194,9 @@ monitor-agent version
 
 | 檔案 | 擁有者 | 權限 | 不合格時的錯誤代碼 |
 |------|--------|------|--------------------|
-| 設定檔、`api.tls_cert_file` | root 或收集器帳號 | 群組與其他人不可寫（如 `0644`、`0444`） | `file_unreadable`、`file_owner_invalid`、`file_writable_by_others` |
+| 設定檔、`api.tls_cert_file`、`relay.target.ca_file` | root 或收集器帳號 | 群組與其他人不可寫（如 `0644`、`0444`） | `file_unreadable`、`file_owner_invalid`、`file_writable_by_others` |
 | 項目的 `script` | 同上 | 同上，另須為一般檔且收集器帳號可執行（如 `0755`） | 同上，加 `script_not_executable` |
-| `api.token_file`、`api.tls_key_file`、secret 引用的檔案 | 只能是收集器帳號 | 群組與其他人無任何權限（`0600` 或 `0400`） | `secret_unreadable`、`secret_permission_invalid` |
+| `api.token_file`、`api.tls_key_file`、`relay.token_file`、secret 引用的檔案 | 只能是收集器帳號 | 群組與其他人無任何權限（`0600` 或 `0400`） | `secret_unreadable`、`secret_permission_invalid` |
 
 - 他人擁有的檔案即使是 `0444` 也不通過：擁有者可以改權限後改寫。
 - 例：`chown <收集器帳號> secrets/api-token && chmod 600 secrets/api-token`。
@@ -197,7 +204,7 @@ monitor-agent version
 **secret 檔內容**
 
 - 整個檔案就是值，至多 64 KiB；只去掉一個尾端換行（`\n` 或 `\r\n`），去完不得為空，否則 `secret_invalid_content`。
-- 內容在載入時讀進記憶體，之後不再重讀；換 secret 內容要 reload，`api.*` 的 token、私鑰與憑證要重啟。
+- 內容在載入時讀進記憶體，之後不再重讀；換 secret 內容要 reload，`api.*` 的 token、私鑰與憑證及 `relay.*` 的 token 與 CA 要重啟。
 - 標為 `secret` 的模組參數與 `env` 的每個值只接受 secret 引用，填字面值回 `secret_required`。
 - 錯誤訊息只帶路徑與違反的規則，不帶檔案內容；有效定義只留引用路徑。
 
@@ -208,28 +215,28 @@ monitor-agent version
 | 代碼 | 觸發 |
 |------|------|
 | `syntax_error` | TOML 語法錯誤，附行號 |
-| `file_unreadable` | 設定檔、script 或 `api.tls_cert_file` 不存在或讀不到 |
+| `file_unreadable` | 設定檔、script、`api.tls_cert_file` 或 `relay.target.ca_file` 不存在或讀不到 |
 | `file_owner_invalid`、`file_writable_by_others` | 見〈檔案權限〉 |
 | `unknown_key` | 未定義的鍵 |
 | `missing_field` | 必填或條件式必填缺漏 |
 | `invalid_type` | 型別不符，含整數欄位填小數 |
-| `invalid_value` | 超出範圍、不符格式、不在列舉內，或 `env` 用了保留前綴 |
+| `invalid_value` | 超出範圍、不符格式、不在列舉內，或 `env` 用了保留前綴；啟用轉送時 `relay.allow_cidrs` 為空、上游非 http/https、http 上游帶 `ca_file`、`ca_file` 不含 PEM 憑證也是 |
 | `field_not_applicable` | 該鍵不適用於此項目的來源、值型別或能力 |
-| `field_conflict` | `module` 與 `script` 同時填 |
-| `duplicate_id` | 項目 id 重複 |
+| `field_conflict` | `module` 與 `script` 同時填；`relay.token_file` 內容與 API token 相同 |
+| `duplicate_id` | 項目 id 或 `relay.target.tag` 重複 |
 | `unknown_module`、`unknown_capability` | 不在〈模組〉能力目錄 |
 | `invalid_params` | 模組拒絕參數，訊息取自模組 |
 | `semantic_mismatch` | module 項目填的語意欄位與能力目錄的固定值不同 |
 | `script_not_executable` | script 不是一般檔，或收集器帳號不能執行 |
 | `secret_required` | 只接受 secret 引用的位置填了字面值 |
 | `secret_unreadable`、`secret_permission_invalid` | 見〈檔案權限〉 |
-| `secret_invalid_content` | 見〈secret 檔內容〉；`api.token_file` 去尾端換行後不足 32 bytes 也是 |
-| `restart_required` | reload 時收集器層級欄位的值，或憑證、私鑰、token 的內容與執行中不同 |
+| `secret_invalid_content` | 見〈secret 檔內容〉；`api.token_file`、`relay.token_file` 去尾端換行後不足 32 bytes 也是 |
+| `restart_required` | reload 時收集器層級欄位的值，或憑證、私鑰、token、上游 CA 的內容與執行中不同 |
 
 **reload**
 
 - 成功才換上新設定，換上那一刻生效；已在執行中的輪次照舊完成，結果帶舊的設定版本。失敗時沿用執行中的設定，錯誤清單同上。
-- reload 只換項目集合。收集器層級欄位（`[agent]`、`[api]`、`[store]`、`[exec]`）的值，或憑證、私鑰、token 的檔案內容與執行中不同，整次 reload 失敗並回 `restart_required`；這些要重啟才生效。
+- reload 只換項目集合。收集器層級欄位（`[agent]`、`[api]`、`[store]`、`[exec]`、`[relay]`）的值，或憑證、私鑰、token、上游 CA 的檔案內容與執行中不同，整次 reload 失敗並回 `restart_required`；這些要重啟才生效。
 - 只換項目 secret 檔內容時設定版本不變，但 reload 後即改用新內容。
 
 ## 模組
@@ -723,6 +730,49 @@ monitor-agent-pull --url https://agent.lan.example.com:9851 --token-file ./token
 | 2 | 連線失敗、逾時或伺服器憑證驗證失敗 |
 | 3 | API 回錯誤（含 3xx）或回應不合契約，錯誤訊息附 `error.code` |
 
+### 轉送
+
+中央要呼叫只有受管主機連得到的服務時，經收集器的 API 埠轉送：`/v1/relay/<tag>/<rest>?<query>` 轉到該標籤設定的上游（`url` 的路徑接 `/<rest>`，query 原樣），回應原樣串流回中央。預設關閉；閘門、改寫規則與上限見 [docs/monitor-agent/README.md](../../docs/monitor-agent/README.md)〈API 契約〉的轉送。
+
+1. **轉送 token**：與 API token 分開，內容不得相同；交付方式同 API token。
+
+   ```sh
+   (umask 077 && openssl rand -hex 32 > secrets/relay-token)
+   chown <收集器帳號> secrets/relay-token
+   ```
+
+2. **設定**：在 `agent.toml` 加 `[relay]`（欄位見〈設定〉），白名單填中央的來源位址；上游為自簽或內部 CA 時，把 CA 的 PEM 放進設定目錄並填 `ca_file`。改了要重啟。
+
+   ```toml
+   [relay]
+   enabled     = true
+   allow_cidrs = ["192.0.2.10/32"]
+   token_file  = "secrets/relay-token"
+
+   [[relay.target]]
+   tag     = "app"
+   url     = "https://app.example.com:8443/api"
+   ca_file = "tls/app-ca.pem"
+   ```
+
+3. **呼叫**：轉送 token 放 `Proxy-Authorization`，上游自己要的 `Authorization` 照常帶，會原樣轉過去；收集器憑證的信任方式同測試取值工具（下例以 `--cacert` 信任收集器的自簽憑證）。
+
+   ```sh
+   curl --cacert agent.crt \
+     -H "Proxy-Authorization: Bearer $(cat relay-token)" \
+     -H "Authorization: Bearer <上游的 token>" \
+     "https://agent.lan.example.com:9851/v1/relay/app/v1/status?verbose=1"
+   ```
+
+   上例到達上游的是 `GET https://app.example.com:8443/api/v1/status?verbose=1`。
+
+使用者須知：
+
+- 呼叫端要能加 `Proxy-Authorization` 標頭並信任收集器憑證；只能改 base URL 的 SDK 用不了，簽名綁定上游主機的 SDK 也不適用。
+- 上游收到的 `Host` 是上游主機，不是收集器；3xx 原樣回傳、不跟隨，`Location` 不改寫，呼叫端要自己處理。
+- 收集器看得到轉送內容（終止 TLS），log 只記來源 IP、標籤、方法、狀態與耗時。http 上游那一段為明文，只用於受管端可信網段的約定服務。
+- 收集器自己產生的錯誤為錯誤封套（`error.code`），上游的錯誤回應原樣回傳；兩者以 `Content-Type` 與 body 區分。
+
 ## 排查
 
 先看 log（位置見〈安裝與平台清冊〉的安裝佈局），再以任一 HTTPS 用戶端帶同一 token 讀健康 API `GET /v1/health`（欄位見 [docs/monitor-agent/README.md](../../docs/monitor-agent/README.md)〈Daemon：健康快照〉）。讀健康 API 不動暫存；測試取值工具會 ACK 並刪除資料，中央正在取值時不要拿它排查。由上往下找第一個符合的現象。
@@ -733,6 +783,7 @@ monitor-agent-pull --url https://agent.lan.example.com:9851 --token-file ./token
 | 改了設定但沒生效 | 健康 API 的 `config.last_reload` 與 `config.active_version` | `restart_required` 表示改到收集器層級欄位或憑證、token，要重啟；其他代碼依〈設定〉修正後再 reload |
 | 項目一直 `stale` 或記 `skipped` | 健康 API `items[]` 的 `last_status`、`running`、`queued` 與 `scheduler.queued`、`oldest_queued_ms`，以及中央取得紀錄的 `skip_reason` | `previous_running`：上一輪還沒結束（執行中或仍在排隊），查 script 或模組為何逾時，必要時調高逾時或週期；`queue_expired`：排隊到下一個格點仍未輪到，表示名額長期不足或被卡住的呼叫占著，調高 `exec.max_concurrency` 或縮短耗時 |
 | 中央取不到資料 | 從中央所在主機讀健康 API，看 HTTP 狀態與錯誤代碼（〈API 與測試工具〉） | 403、401 依〈憑證、token 與白名單〉處理；連不上時先查網路路徑，資料會留在暫存，路徑恢復後補取，超過〈暫存上限〉才會丟舊並以缺口回報 |
+| 轉送回錯誤封套 | `error.code` 與收集器 log 的轉送紀錄（`tag`、`status`、`code`） | `forbidden_source`：來源不在 `relay.allow_cidrs`；`relay_unauthorized`：`Proxy-Authorization` 不是轉送 token；`unknown_relay_target`：標籤沒設定，或改了 `[relay]` 未重啟；`relay_busy`：同時超過 16 個轉送，稍後重試；`upstream_unreachable`：在收集器主機上查上游位址、port 與憑證（https 要信得過且主機名相符）；`upstream_timeout`：上游 30 s 內沒回標頭，或整次超過 60 s |
 | `storage.usage.last_write_ok` 為 false | `storage.usage.last_error` | 依〈暫存上限〉的寫入失敗與損毀處置 |
 | `storage.writable` 為 false、`last_write_ok` 為 true | 先等下一次背景探測（約每分鐘一次；`last_write_ok` 可能先恢復），仍為 false 再查狀態目錄的擁有者、權限與是否唯讀掛載（背景探測在該目錄建立並刪除 `.write-probe`，失敗不更新 `last_error`） | 改回收集器帳號可寫；已開啟的暫存檔可能仍寫得進去，不代表目錄正常 |
 | macOS 的 CPU 或記憶體能力記 `unsupported` | 該筆的 `error_summary` | 註明符號解析失敗時屬已知限制（docs〈Plugin 層〉的 macOS CPU 與記憶體），其他能力不受影響 |

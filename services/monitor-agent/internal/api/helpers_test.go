@@ -57,6 +57,12 @@ func selfSigned(t *testing.T) (certPEM, keyPEM []byte) {
 // collector 經真 config.Load 取得收集器層級設定（憑證、私鑰、token 以內容交付）；allow 為 TOML 陣列字面
 func collector(t *testing.T, listen, allow string, cert, key []byte) config.Collector {
 	t.Helper()
+	return collectorWith(t, listen, allow, cert, key, "", nil)
+}
+
+// collectorWith 同 collector，另把 extra 接在設定檔尾端、files（相對路徑 → 內容，0600）寫進同一目錄
+func collectorWith(t *testing.T, listen, allow string, cert, key []byte, extra string, files map[string][]byte) config.Collector {
+	t.Helper()
 	dir := t.TempDir()
 	write := func(name string, data []byte, perm os.FileMode) {
 		p := filepath.Join(dir, name)
@@ -81,7 +87,10 @@ allow_cidrs   = %s
 tls_cert_file = "agent.crt"
 tls_key_file  = "agent.key"
 token_file    = "api-token"
-`, dir, listen, allow)
+`, dir, listen, allow) + extra
+	for name, data := range files {
+		write(name, data, 0o600)
+	}
 	write("agent.toml", []byte(cfg), 0o644)
 	snap, errs := config.Load(config.NewTrust(), filepath.Join(dir, "agent.toml"), config.ModeStartup, nil)
 	if len(errs) > 0 {

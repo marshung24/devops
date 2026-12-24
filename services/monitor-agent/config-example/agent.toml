@@ -9,6 +9,17 @@ tls_cert_file = "tls/agent.crt"
 tls_key_file  = "secrets/agent.key"
 token_file    = "secrets/api-token"
 
+# 轉送（預設關閉）：中央經 /v1/relay/<tag>/… 呼叫只有本機連得到的服務，見 README〈轉送〉
+# [relay]
+# enabled     = true
+# allow_cidrs = ["192.0.2.10/32"]
+# token_file  = "secrets/relay-token"
+#
+# [[relay.target]]
+# tag     = "app"
+# url     = "https://app.example.com:8443/api"
+# ca_file = "tls/app-ca.pem"
+
 [[item]]
 id = "web.health"
 interval_minutes = 5

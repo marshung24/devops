@@ -5,6 +5,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/x509"
 	"maps"
 	"net/netip"
 	"slices"
@@ -61,6 +62,8 @@ type Collector struct {
 	MaxAgeSeconds         int64 // store.max_age_hours × 3,600
 	MaxConcurrency        int
 	DefaultTimeoutSeconds int
+	Relay                 Relay  // 轉送（D04-IF01）；啟用時 Targets 的 CA 已讀入
+	RelayToken            Secret // 轉送 token；轉送關閉時為空
 }
 
 // Load 載入並完整驗證設定檔 path：任何一步出錯都繼續收集，回快照或依檔案、行、項目、鍵排序的全部錯誤。
@@ -288,7 +291,47 @@ func (l *loader) collector() Collector {
 		}
 		c.Token = Secret{Ref: a.TokenFile, value: data}
 	}
+	c.Relay, c.RelayToken = l.relay(c.Token.value)
 	return c
+}
+
+// relay 組出轉送設定；只有啟用時才讀轉送 token 與上游 CA（D04-IF01），token 與 API token 相同即 field_conflict
+func (l *loader) relay(apiToken []byte) (Relay, Secret) {
+	r := l.cfg.Relay
+	r.Targets = slices.Clone(r.Targets)
+	if !r.Enabled {
+		return r, Secret{}
+	}
+	var tok Secret
+	if r.TokenFile != "" {
+		data, e := l.t.ReadSecret(r.TokenFile)
+		if e == nil && len(data) < tokenMinBytes {
+			e = &Error{Code: CodeSecretInvalidContent, File: r.TokenFile, Message: "relay token must be at least 32 bytes"}
+		}
+		if e == nil && len(apiToken) > 0 && bytes.Equal(data, apiToken) {
+			e = &Error{Code: CodeFieldConflict, File: l.file, Message: "relay token must differ from the API token"}
+		}
+		if e != nil {
+			e.Key = "relay.token_file"
+			l.errs = append(l.errs, *e)
+		}
+		tok = Secret{Ref: r.TokenFile, value: data}
+	}
+	for i, t := range r.Targets {
+		if t.CAFile == "" {
+			continue
+		}
+		data, e := l.t.ReadTrusted(t.CAFile)
+		if e == nil && !x509.NewCertPool().AppendCertsFromPEM(data) {
+			e = &Error{Code: CodeInvalidValue, File: t.CAFile, Message: "ca_file contains no PEM certificate"}
+		}
+		if e != nil {
+			e.Key = "relay.target.ca_file"
+			l.errs = append(l.errs, *e)
+		}
+		r.Targets[i].CA = data
+	}
+	return r, tok
 }
 
 // collectorFailed 判定是否已有不屬於任何項目的錯誤（頂層與收集器層級區段）
@@ -303,6 +346,7 @@ func (l *loader) collectorFailed() bool {
 
 // compareCollector 逐鍵比對新舊收集器層級設定（含憑證、私鑰、token 內容），不同者各記一筆 restart_required
 func (l *loader) compareCollector(n, o Collector) {
+	bothOn := n.Relay.Enabled && o.Relay.Enabled // 轉送關閉時不讀 token 與 CA，內容只在兩邊都啟用時可比
 	diffs := []struct {
 		key  string
 		same bool
@@ -318,6 +362,16 @@ func (l *loader) compareCollector(n, o Collector) {
 		{"store.max_age_hours", n.MaxAgeSeconds == o.MaxAgeSeconds},
 		{"exec.max_concurrency", n.MaxConcurrency == o.MaxConcurrency},
 		{"exec.default_timeout_seconds", n.DefaultTimeoutSeconds == o.DefaultTimeoutSeconds},
+		{"relay.enabled", n.Relay.Enabled == o.Relay.Enabled},
+		{"relay.allow_cidrs", slices.Equal(n.Relay.AllowCIDRs, o.Relay.AllowCIDRs)},
+		{"relay.token_file", n.Relay.TokenFile == o.Relay.TokenFile && (!bothOn || bytes.Equal(n.RelayToken.value, o.RelayToken.value))},
+		{"relay.target", slices.EqualFunc(n.Relay.Targets, o.Relay.Targets, func(a, b RelayTarget) bool {
+			return a.Tag == b.Tag && a.URL == b.URL && a.CAFile == b.CAFile
+		})},
+		// 上游清單本身不同時已由 relay.target 回報，這裡只比同位置的 CA 內容
+		{"relay.target.ca_file", !bothOn || len(n.Relay.Targets) != len(o.Relay.Targets) || slices.EqualFunc(n.Relay.Targets, o.Relay.Targets, func(a, b RelayTarget) bool {
+			return bytes.Equal(a.CA, b.CA)
+		})},
 	}
 	for _, d := range diffs {
 		if !d.same {

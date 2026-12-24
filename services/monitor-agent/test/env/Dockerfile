@@ -1,4 +1,4 @@
-# E-CTR 測試映像（T01-TH02、T02-TH02）：收集器、HTTP 測試伺服器與測試客戶端共用；context 為 services/monitor-agent
+# E-CTR 測試映像（T01-TH02、T02-TH02、T04-TH01）：收集器、HTTP 測試伺服器與測試客戶端共用；context 為 services/monitor-agent
 # 前提：已以 build.sh 產出 dist/linux-amd64/
 FROM debian:bookworm-slim
 RUN apt-get update \
@@ -17,7 +17,7 @@ COPY dist/linux-amd64/monitor-agent dist/linux-amd64/monitor-agent-pull /usr/loc
 COPY test/scripts/ /opt/ma-test/scripts/
 COPY test/data/ /opt/ma-test/data/
 COPY test/tools/ /opt/ma-test/tools/
-COPY test/env/websrv.py test/env/provision.sh /opt/ma-test/env/
+COPY test/env/websrv.py test/env/provision.sh test/env/relayup.py /opt/ma-test/env/
 # 隨附 script 與其單元測試（T02-TC04）
 COPY scripts/ /opt/ma-test/agent-scripts/
 # TDAT02：script 擁有者 root、0755；其餘測試資產唯讀

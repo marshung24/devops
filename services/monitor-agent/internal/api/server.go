@@ -52,6 +52,7 @@ type Server struct {
 	health   HealthFunc
 	log      *slog.Logger
 	routes   map[string]methods // 路徑 → 方法 → 處理器；閘門通過後才查表
+	relay    *relay             // 轉送閘門與轉送表；轉送關閉時為 nil
 	http     *http.Server
 	errc     chan error
 }
@@ -87,6 +88,9 @@ func New(cfg config.Collector, st Store, health HealthFunc, logger *slog.Logger)
 		errc:     make(chan error, 1),
 	}
 	s.routes = s.endpoints()
+	if s.relay, err = newRelay(cfg, defaultRelayLimits, logger); err != nil {
+		return nil, err
+	}
 	s.http = &http.Server{
 		Handler: s,
 		// 只開 HTTPS；未採只收 TLS 1.3，因中央端用戶端支援度未知
