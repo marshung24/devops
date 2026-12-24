@@ -730,6 +730,49 @@ monitor-agent-pull --url https://agent.lan.example.com:9851 --token-file ./token
 | 2 | 連線失敗、逾時或伺服器憑證驗證失敗 |
 | 3 | API 回錯誤（含 3xx）或回應不合契約，錯誤訊息附 `error.code` |
 
+### 轉送
+
+中央要呼叫只有受管主機連得到的服務時，經收集器的 API 埠轉送：`/v1/relay/<tag>/<rest>?<query>` 轉到該標籤設定的上游（`url` 的路徑接 `/<rest>`，query 原樣），回應原樣串流回中央。預設關閉；閘門、改寫規則與上限見 [docs/monitor-agent/README.md](../../docs/monitor-agent/README.md)〈API 契約〉的轉送。
+
+1. **轉送 token**：與 API token 分開，內容不得相同；交付方式同 API token。
+
+   ```sh
+   (umask 077 && openssl rand -hex 32 > secrets/relay-token)
+   chown <收集器帳號> secrets/relay-token
+   ```
+
+2. **設定**：在 `agent.toml` 加 `[relay]`（欄位見〈設定〉），白名單填中央的來源位址；上游為自簽或內部 CA 時，把 CA 的 PEM 放進設定目錄並填 `ca_file`。改了要重啟。
+
+   ```toml
+   [relay]
+   enabled     = true
+   allow_cidrs = ["192.0.2.10/32"]
+   token_file  = "secrets/relay-token"
+
+   [[relay.target]]
+   tag     = "app"
+   url     = "https://app.example.com:8443/api"
+   ca_file = "tls/app-ca.pem"
+   ```
+
+3. **呼叫**：轉送 token 放 `Proxy-Authorization`，上游自己要的 `Authorization` 照常帶，會原樣轉過去；收集器憑證的信任方式同測試取值工具（下例以 `--cacert` 信任收集器的自簽憑證）。
+
+   ```sh
+   curl --cacert agent.crt \
+     -H "Proxy-Authorization: Bearer $(cat relay-token)" \
+     -H "Authorization: Bearer <上游的 token>" \
+     "https://agent.lan.example.com:9851/v1/relay/app/v1/status?verbose=1"
+   ```
+
+   上例到達上游的是 `GET https://app.example.com:8443/api/v1/status?verbose=1`。
+
+使用者須知：
+
+- 呼叫端要能加 `Proxy-Authorization` 標頭並信任收集器憑證；只能改 base URL 的 SDK 用不了，簽名綁定上游主機的 SDK 也不適用。
+- 上游收到的 `Host` 是上游主機，不是收集器；3xx 原樣回傳、不跟隨，`Location` 不改寫，呼叫端要自己處理。
+- 收集器看得到轉送內容（終止 TLS），log 只記來源 IP、標籤、方法、狀態與耗時。http 上游那一段為明文，只用於受管端可信網段的約定服務。
+- 收集器自己產生的錯誤為錯誤封套（`error.code`），上游的錯誤回應原樣回傳；兩者以 `Content-Type` 與 body 區分。
+
 ## 排查
 
 先看 log（位置見〈安裝與平台清冊〉的安裝佈局），再以任一 HTTPS 用戶端帶同一 token 讀健康 API `GET /v1/health`（欄位見 [docs/monitor-agent/README.md](../../docs/monitor-agent/README.md)〈Daemon：健康快照〉）。讀健康 API 不動暫存；測試取值工具會 ACK 並刪除資料，中央正在取值時不要拿它排查。由上往下找第一個符合的現象。
@@ -740,6 +783,7 @@ monitor-agent-pull --url https://agent.lan.example.com:9851 --token-file ./token
 | 改了設定但沒生效 | 健康 API 的 `config.last_reload` 與 `config.active_version` | `restart_required` 表示改到收集器層級欄位或憑證、token，要重啟；其他代碼依〈設定〉修正後再 reload |
 | 項目一直 `stale` 或記 `skipped` | 健康 API `items[]` 的 `last_status`、`running`、`queued` 與 `scheduler.queued`、`oldest_queued_ms`，以及中央取得紀錄的 `skip_reason` | `previous_running`：上一輪還沒結束（執行中或仍在排隊），查 script 或模組為何逾時，必要時調高逾時或週期；`queue_expired`：排隊到下一個格點仍未輪到，表示名額長期不足或被卡住的呼叫占著，調高 `exec.max_concurrency` 或縮短耗時 |
 | 中央取不到資料 | 從中央所在主機讀健康 API，看 HTTP 狀態與錯誤代碼（〈API 與測試工具〉） | 403、401 依〈憑證、token 與白名單〉處理；連不上時先查網路路徑，資料會留在暫存，路徑恢復後補取，超過〈暫存上限〉才會丟舊並以缺口回報 |
+| 轉送回錯誤封套 | `error.code` 與收集器 log 的轉送紀錄（`tag`、`status`、`code`） | `forbidden_source`：來源不在 `relay.allow_cidrs`；`relay_unauthorized`：`Proxy-Authorization` 不是轉送 token；`unknown_relay_target`：標籤沒設定，或改了 `[relay]` 未重啟；`relay_busy`：同時超過 16 個轉送，稍後重試；`upstream_unreachable`：在收集器主機上查上游位址、port 與憑證（https 要信得過且主機名相符）；`upstream_timeout`：上游 30 s 內沒回標頭，或整次超過 60 s |
 | `storage.usage.last_write_ok` 為 false | `storage.usage.last_error` | 依〈暫存上限〉的寫入失敗與損毀處置 |
 | `storage.writable` 為 false、`last_write_ok` 為 true | 先等下一次背景探測（約每分鐘一次；`last_write_ok` 可能先恢復），仍為 false 再查狀態目錄的擁有者、權限與是否唯讀掛載（背景探測在該目錄建立並刪除 `.write-probe`，失敗不更新 `last_error`） | 改回收集器帳號可寫；已開啟的暫存檔可能仍寫得進去，不代表目錄正常 |
 | macOS 的 CPU 或記憶體能力記 `unsupported` | 該筆的 `error_summary` | 註明符號解析失敗時屬已知限制（docs〈Plugin 層〉的 macOS CPU 與記憶體），其他能力不受影響 |
