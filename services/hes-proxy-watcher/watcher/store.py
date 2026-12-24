@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS incident (
   recovered_at TEXT, last_error TEXT);
 CREATE TABLE IF NOT EXISTS notification (
   id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL, sent_at TEXT);
+  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL, sent_at TEXT,
+  channel TEXT NOT NULL DEFAULT 'mail');
 CREATE INDEX IF NOT EXISTS notification_status ON notification(status);
 """
 
@@ -32,18 +33,25 @@ def iso_now():
 
 
 class Store:
-    """資料庫存取。用法：s = Store(path, 5, 2)；排程呼叫 record()，網頁與寄信以 read() 取各自執行緒的連線。
-    fail_confirm／ok_confirm：開事故／結束事故所需的連續失敗／成功次數。"""
+    """資料庫存取。用法：s = Store(path, 5, 2)；排程呼叫 record()，網頁與寄送以 read() 取各自執行緒的連線。
+    fail_confirm／ok_confirm：開事故／結束事故所需的連續失敗／成功次數；channels：啟用的通知管道，每次事故狀態變更各排一則。"""
 
-    def __init__(self, path, fail_confirm, ok_confirm):
+    def __init__(self, path, fail_confirm, ok_confirm, channels=('mail',)):
         self.path = path
         self.fail_confirm, self.ok_confirm = fail_confirm, ok_confirm
+        self.channels = channels
         self.lock = threading.Lock()
         self.local = threading.local()
         self.w = self._connect()
         self.w.execute('PRAGMA journal_mode=WAL')
         with self.lock, self.w:
             self.w.executescript(SCHEMA)
+            # 只有 mail 時建立的資料庫沒有 channel 欄，補上後舊列即為 mail
+            if 'channel' not in [r['name'] for r in self.w.execute('PRAGMA table_info(notification)')]:
+                self.w.execute("ALTER TABLE notification ADD COLUMN channel TEXT NOT NULL DEFAULT 'mail'")
+            # 已停用管道的待送通知就地結案，再啟用時不補送舊訊息
+            self.w.execute("UPDATE notification SET status='failed', last_error='管道已停用' WHERE status='pending'"
+                           f" AND channel NOT IN ({','.join('?' * len(channels))})", channels)
             self.w.executemany('INSERT OR IGNORE INTO target_state(target) VALUES (?)', [(t,) for t in TARGETS])
 
     def _connect(self):
@@ -62,7 +70,7 @@ class Store:
 
     def record(self, target, started_at, duration_ms, r):
         """寫入一筆檢查結果並推進事故狀態；回傳本次是否排入新通知（供喚醒寄信執行緒）。
-        連續 fail_confirm 次失敗開事故＋故障信；故障中連續 ok_confirm 次成功結束事故＋恢復信；持續故障不再排信。"""
+        連續 fail_confirm 次失敗開事故＋故障通知；故障中連續 ok_confirm 次成功結束事故＋恢復通知；持續故障不再排通知。"""
         queued = False
         with self.lock, self.w as c:
             c.execute('INSERT INTO probe_result(target, started_at, duration_ms, ok, http_status, stage, error_code,'
@@ -99,32 +107,34 @@ class Store:
                                           s['open_incident_id'], target))
         return queued
 
-    @staticmethod
-    def _queue(c, incident_id, kind, at):
-        c.execute("INSERT INTO notification(incident_id, kind, status, created_at) VALUES (?,?, 'pending', ?)",
-                  (incident_id, kind, at))
+    def _queue(self, c, incident_id, kind, at):
+        """每個啟用的管道各排一則待送通知。"""
+        c.executemany("INSERT INTO notification(incident_id, kind, status, created_at, channel)"
+                      " VALUES (?,?, 'pending', ?,?)", [(incident_id, kind, at, ch) for ch in self.channels])
 
-    # ---- 寄信執行緒只改通知的寄送欄位 ----
+    # ---- 寄送執行緒只改通知的寄送欄位 ----
 
-    def pending_notifications(self):
-        """待寄通知（依 id），附事故欄位。"""
+    def pending_notifications(self, channel='mail'):
+        """該管道的待送通知（依 id），附事故欄位。"""
         return self.read().execute(
             "SELECT n.*, i.target, i.first_fail_at, i.confirmed_at, i.recovered_at, i.last_error AS incident_error"
             " FROM notification n JOIN incident i ON i.id = n.incident_id"
-            " WHERE n.status='pending' ORDER BY n.id").fetchall()
+            " WHERE n.status='pending' AND n.channel=? ORDER BY n.id", (channel,)).fetchall()
 
-    def down_pending(self, incident_id):
-        """同事故的故障信是否仍待寄（恢復信不得越過）。"""
+    def down_pending(self, incident_id, channel='mail'):
+        """同事故、同管道的故障通知是否仍待送（恢復通知不得越過）。"""
         return self.read().execute("SELECT 1 FROM notification WHERE incident_id=? AND kind='down'"
-                                   " AND status='pending'", (incident_id,)).fetchone() is not None
+                                   " AND status='pending' AND channel=?", (incident_id, channel)).fetchone() is not None
 
     def mark_sent(self, nid, at=None):
         with self.lock, self.w as c:
             c.execute("UPDATE notification SET status='sent', sent_at=? WHERE id=?", (at or iso_now(), nid))
 
-    def mark_failed(self, nid, error):
+    def mark_failed(self, nid, error, final=False):
+        """累計次數與最後錯誤；final 時結案為 failed，不再重送。"""
         with self.lock, self.w as c:
-            c.execute('UPDATE notification SET attempts=attempts+1, last_error=? WHERE id=?', (error[:200], nid))
+            c.execute('UPDATE notification SET attempts=attempts+1, last_error=?, status=? WHERE id=?',
+                      (error[:200], 'failed' if final else 'pending', nid))
 
     # ---- 保留清理 ----
 

@@ -1,4 +1,4 @@
-# HES proxy 監視：定期檢查 NiFi、後端、前端與登入，留紀錄、提供狀態網頁、故障與恢復寄信；設計見 docs/hes-proxy-watcher/README.md
+# HES proxy 監視：定期檢查 NiFi、後端、前端與登入，留紀錄、提供狀態網頁、故障與恢復時寄信與送 LINE（選用）；設計見 docs/hes-proxy-watcher/README.md
 # 參數在 .env（見 .env.example）；安裝與排障見 README.md
 name: hes-proxy-watcher
 
@@ -33,6 +33,10 @@ services:
       GMAIL_REFRESH_TOKEN: ${GMAIL_REFRESH_TOKEN:-}
       MAIL_FROM: ${MAIL_FROM:-}
       MAIL_TO: ${MAIL_TO:-}
+      LINE_RELAY_URL: ${LINE_RELAY_URL:-}
+      LINE_RELAY_TOKEN: ${LINE_RELAY_TOKEN:-}
+      LINE_GROUP_ID: ${LINE_GROUP_ID:-}
+      LINE_ENV_LABEL: ${LINE_ENV_LABEL:-}
       DASHBOARD_URL: ${DASHBOARD_URL:-}
       RETENTION_DAYS: ${RETENTION_DAYS:-}
     volumes:

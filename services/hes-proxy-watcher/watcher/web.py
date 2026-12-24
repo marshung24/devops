@@ -73,11 +73,13 @@ def summary_text(r):
 
 
 def mail_text(n):
-    """通知列 → 寄送狀態文字；未寄出時帶嘗試次數與最後錯誤。"""
+    """通知列（mail 或 LINE）→ 寄送狀態文字；未寄出時帶嘗試次數與最後錯誤。"""
     if n is None:
         return '—'
     if n['status'] == 'sent':
         return f'已寄出 {local_time(n["sent_at"])}'
+    if n['status'] == 'failed':
+        return f'未送達或結果不明，不重送（{n["last_error"]}）'
     err = f'；最後錯誤：{n["last_error"]}' if n['last_error'] else ''
     return f'未寄出（嘗試 {n["attempts"]} 次{err}）'
 
@@ -175,19 +177,22 @@ def api_results(db, since, until, target, outcome, cursor):
 
 
 def api_incidents(db, since, until, target, now):
-    """與區間重疊的事故（新到舊，最多 200 筆）：首次失敗早於迄，且未恢復或恢復不早於起；附寄信狀態與持續秒數。"""
+    """與區間重疊的事故（新到舊，最多 200 筆）：首次失敗早於迄，且未恢復或恢復不早於起；附寄信與 LINE 狀態（沒有 LINE 通知時為 None）、持續秒數。"""
     sql = ('SELECT * FROM incident WHERE first_fail_at < ? AND (recovered_at IS NULL OR recovered_at >= ?)'
            + (' AND target = ?' if target else '') + ' ORDER BY id DESC LIMIT ?')
     args = [until, since] + ([target] if target else []) + [MAX_INCIDENTS]
     items = []
     for i in db.execute(sql, args).fetchall():
-        mails = {n['kind']: n for n in db.execute('SELECT * FROM notification WHERE incident_id=?', (i['id'],))}
+        sent = {(n['channel'], n['kind']): n
+                for n in db.execute('SELECT * FROM notification WHERE incident_id=?', (i['id'],))}
+        line = {kind: mail_text(n) for (ch, kind), n in sent.items() if ch == 'line'}
         end = parse_iso(i['recovered_at']).timestamp() if i['recovered_at'] else now
         items.append({'id': i['id'], 'target': i['target'], 'label': LABELS.get(i['target'], i['target']),
                       'firstFailAt': i['first_fail_at'], 'confirmedAt': i['confirmed_at'],
                       'recoveredAt': i['recovered_at'], 'lastError': i['last_error'],
                       'durationSec': int(end - parse_iso(i['first_fail_at']).timestamp()),
-                      'downMail': mail_text(mails.get('down')), 'upMail': mail_text(mails.get('up'))})
+                      'downMail': mail_text(sent.get(('mail', 'down'))), 'upMail': mail_text(sent.get(('mail', 'up'))),
+                      'downLine': line.get('down'), 'upLine': line.get('up')})
     return {'items': items, 'truncated': len(items) == MAX_INCIDENTS}
 
 

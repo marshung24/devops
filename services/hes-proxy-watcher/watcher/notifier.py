@@ -1,7 +1,9 @@
-"""通知信：依待寄通知寄出故障信與恢復信，失敗留到下一輪重送（不放棄、不取消）。
+"""通知：依待送通知寄出故障與恢復通知（mail、選用 LINE），各管道獨立執行；規則見 docs/hes-proxy-watcher/README.md §3。
 寄信走 Gmail API（OAuth refresh token），HTTPS 一律驗證憑證；錯誤訊息不得含 client secret 或任何 token。"""
 import base64
+import http.client
 import json
+import ssl
 import threading
 import time
 import urllib.error
@@ -9,8 +11,9 @@ import urllib.parse
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
-from .config import NOTIFY_INTERVAL, TIMEOUT
+from .config import NOTIFY_INTERVAL, TIMEOUT, USER_AGENT
 
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
 SEND_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'
@@ -21,6 +24,14 @@ LABELS = {'nifi': 'NiFi', 'backend': '後端', 'frontend': '前端', 'login': '�
 
 class MailError(Exception):
     """寄送失敗；訊息只含錯誤類別、HTTP 狀態與 OAuth 錯誤碼。"""
+
+
+class LineError(Exception):
+    """LINE 送出失敗；final 表示請求已送出、可能已受理，不可重送。訊息只含錯誤類別與 HTTP 狀態。"""
+
+    def __init__(self, message, final=False):
+        super().__init__(message)
+        self.final = final
 
 
 def local_time(iso):
@@ -91,15 +102,46 @@ class Gmail:
             raise
 
 
-def build_mail(n, cfg):
-    """通知列（含事故欄位）→ EmailMessage：對象、觀測位置、首次失敗與確認時間、錯誤摘要、事故 ID、網頁連結；
+class Line:
+    """經轉送入口送 LINE 文字訊息。用法：Line(url, token, group_id, tls_verify).send('訊息')"""
+
+    def __init__(self, url, token, group_id, tls_verify):
+        self.url, self.token, self.group_id = urllib.parse.urlsplit(url), token, group_id
+        self.ctx = ssl.create_default_context() if tls_verify else ssl._create_unverified_context()
+
+    def send(self, text):
+        """HTTP 2xx 即受理；連線未建立拋可重送的 LineError，請求送出後的失敗一律 final。"""
+        u, boundary = self.url, uuid4().hex
+        body = ''.join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
+                       for k, v in (('groupId', self.group_id), ('message', text))) + f'--{boundary}--\r\n'
+        headers = {'Content-Type': f'multipart/form-data; boundary={boundary}', 'User-Agent': USER_AGENT}
+        if self.token:
+            headers['X-Relay-Token'] = self.token
+        if u.scheme == 'https':
+            conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=TIMEOUT, context=self.ctx)
+        else:
+            conn = http.client.HTTPConnection(u.hostname, u.port, timeout=TIMEOUT)
+        try:
+            try:
+                conn.connect()
+            except OSError as e:
+                raise LineError(f'LINE 連線失敗 {type(e).__name__}') from None
+            try:
+                conn.request('POST', (u.path or '/') + (f'?{u.query}' if u.query else ''), body.encode(), headers)
+                status = conn.getresponse().status
+            except (OSError, http.client.HTTPException) as e:
+                raise LineError(f'LINE 結果不明 {type(e).__name__}', final=True) from None
+            if not 200 <= status < 300:
+                raise LineError(f'LINE 轉送 HTTP {status}', final=True)
+        finally:
+            conn.close()
+
+
+def incident_text(n, cfg):
+    """通知列（含事故欄位）→ (主旨, 內容行)，mail 與 LINE 共用：對象、觀測位置、首次失敗與確認時間、錯誤摘要、事故 ID、網頁連結；
     恢復信另加恢復時間與持續時間（recovered_at - first_fail_at）。"""
     up = n['kind'] == 'up'
     label = LABELS.get(n['target'], n['target'])
-    msg = EmailMessage()
-    msg['Subject'] = f'[hes-proxy-watcher] {label} {"恢復" if up else "故障"}'
-    msg['From'] = cfg.mail_from
-    msg['To'] = ', '.join(cfg.mail_to)
     lines = [f'對象：{label}（{n["target"]}）',
              f'觀測位置：{cfg.target_url(n["target"])}',
              f'首次失敗：{local_time(n["first_fail_at"])}（台北時間）',
@@ -109,28 +151,45 @@ def build_mail(n, cfg):
         lasted = (parse_iso(n['recovered_at']) - parse_iso(n['first_fail_at'])).total_seconds()
         lines += [f'恢復時間：{local_time(n["recovered_at"])}', f'持續時間：{duration_text(lasted)}']
     lines += [f'事故 ID：{n["incident_id"]}', f'狀態網頁：{cfg.dashboard_url}']
+    return f'[hes-proxy-watcher] {label} {"恢復" if up else "故障"}', lines
+
+
+def build_mail(n, cfg):
+    """通知列 → EmailMessage。"""
+    subject, lines = incident_text(n, cfg)
+    msg = EmailMessage()
+    msg['Subject'] = subject
+    msg['From'] = cfg.mail_from
+    msg['To'] = ', '.join(cfg.mail_to)
     msg.set_content('\n'.join(lines) + '\n')
     return msg
 
 
-def notify_once(store, send, build):
-    """寄一輪：依 id 寄出待寄通知；同事故的故障信未寄出時跳過恢復信；失敗累計 attempts 與最後錯誤。"""
-    for n in store.pending_notifications():
-        if n['kind'] == 'up' and store.down_pending(n['incident_id']):
+def build_line(n, cfg):
+    """通知列 → LINE 文字：主旨、空行、環境（有設定才列）、內容行。"""
+    subject, lines = incident_text(n, cfg)
+    env = [f'環境：{cfg.line_env_label}'] if cfg.line_env_label else []
+    return '\n'.join([subject, ''] + env + lines)
+
+
+def notify_once(store, send, build, channel='mail'):
+    """寄一輪該管道的待送通知（依 id）：同事故的故障通知待送時跳過恢復通知；失敗記最後錯誤，不可重送者結案。"""
+    for n in store.pending_notifications(channel):
+        if n['kind'] == 'up' and store.down_pending(n['incident_id'], channel):
             continue
         try:
             send(build(n))
             store.mark_sent(n['id'])
-            print(f'[mail] 已寄出 事故 {n["incident_id"]} {n["kind"]}', flush=True)
-        except Exception as e:  # noqa: BLE001 寄送例外不得中斷寄信執行緒
-            err = str(e) if isinstance(e, MailError) else type(e).__name__
-            store.mark_failed(n['id'], err)
-            print(f'[mail] 寄送失敗 事故 {n["incident_id"]} {n["kind"]}：{err}', flush=True)
+            print(f'[{channel}] 已寄出 事故 {n["incident_id"]} {n["kind"]}', flush=True)
+        except Exception as e:  # noqa: BLE001 寄送例外不得中斷寄送執行緒
+            err = str(e) if isinstance(e, (MailError, LineError)) else type(e).__name__
+            store.mark_failed(n['id'], err, getattr(e, 'final', False))
+            print(f'[{channel}] 寄送失敗 事故 {n["incident_id"]} {n["kind"]}：{err}', flush=True)
 
 
-def notifier_loop(store, send, build, wake: threading.Event):
+def notifier_loop(store, send, build, wake: threading.Event, channel='mail'):
     """每 60 秒一輪；事故判定排入新通知時由 wake 立即喚醒。"""
     while True:
         wake.clear()  # 先清再寄：寄送期間排入的新通知會讓下一次 wait 立即返回
-        notify_once(store, send, build)
+        notify_once(store, send, build, channel)
         wake.wait(NOTIFY_INTERVAL)

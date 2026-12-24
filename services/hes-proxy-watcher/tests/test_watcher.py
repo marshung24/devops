@@ -1,4 +1,4 @@
-"""單元測試：排程、各檢查判定、事故狀態機、清理、卡片狀態、寄送循環。
+"""單元測試：排程、各檢查判定、事故狀態機、清理、卡片狀態、寄送循環、LINE 管道。
 執行（於 services/hes-proxy-watcher/）：python3 -m unittest discover -s tests -v"""
 import json
 import os
@@ -8,7 +8,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from watcher import config
-from watcher.notifier import MailError, build_mail, notify_once
+from watcher.notifier import Line, LineError, MailError, build_line, build_mail, notifier_loop, notify_once
 from watcher.probes import Result, probe_login, probe_nifi, schedule, utc_iso
 from watcher.store import Store
 from watcher.web import BadRequest, card_status, handle_api, make_server, shared_entry_hint
@@ -17,6 +17,8 @@ ENV = {'HES_TARGET_HOST': 'hes.lan.example.com', 'NIFI_PG_ID': 'pg-1', 'HES_LOGI
        'HES_LOGIN_PASSWD': 'secret-pw', 'GMAIL_CLIENT_ID': 'cid', 'GMAIL_CLIENT_SECRET': 'csecret',
        'GMAIL_REFRESH_TOKEN': 'rtoken', 'MAIL_FROM': 'a@example.com', 'MAIL_TO': 'b@example.com,c@example.com',
        'DASHBOARD_URL': 'https://hes-proxy-watcher.lan.example.com'}
+LINE_ENV = {'LINE_RELAY_URL': 'https://line-relay.lan.example.com/relay/line-notify', 'LINE_RELAY_TOKEN': 'relay-tok',
+            'LINE_GROUP_ID': 'group-1', 'LINE_ENV_LABEL': '測試站'}
 
 
 def cfg(**over):
@@ -74,6 +76,16 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(config.ConfigError) as ctx:
                 cfg(**{key: bad})
             self.assertIn(key, str(ctx.exception))
+
+    def test_line_optional_but_not_half_set(self):
+        self.assertFalse(cfg().line_enabled)
+        c = cfg(**LINE_ENV)
+        self.assertTrue(c.line_enabled)
+        self.assertNotIn('relay-tok', c.masked())
+        self.assertNotIn('group-1', c.masked())
+        for bad in ({'LINE_GROUP_ID': ''}, {'LINE_RELAY_URL': ''}, {'LINE_RELAY_URL': 'line-relay.lan.example.com/x'}):
+            with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
+                cfg(**{**LINE_ENV, **bad})
 
 
 class ScheduleTest(unittest.TestCase):
@@ -286,6 +298,175 @@ class NotifyTest(TempStore):
         for text in ('觀測位置：https://hes.lan.example.com', '首次失敗', '確認故障', '錯誤摘要：TIMEOUT',
                      '事故 ID：1', '持續時間：6 分 0 秒', 'https://hes-proxy-watcher.lan.example.com'):
             self.assertIn(text, body)
+
+
+class LineChannelTest(TempStore):
+    """LINE 與 mail 各自排程與結案；LINE 失敗、卡住或停用都不影響 mail 與檢查寫入。"""
+
+    def reopen(self, *channels):
+        self.store.w.close()
+        self.store = Store(self.store.path, 5, 2, channels)
+
+    def incident(self, *oks):
+        base = time.time() - 3600
+        for i, ok in enumerate(oks, 1):
+            self.store.record('backend', utc_iso(base + i * 60), 5,
+                              Result(ok) if ok else Result(False, 'backend', 'TIMEOUT'))
+
+    def status(self):
+        return {(r['channel'], r['kind']): r['status']
+                for r in self.store.read().execute('SELECT * FROM notification')}
+
+    def test_disabled_queues_mail_only(self):
+        self.incident(*[False] * 5, True, True)
+        self.assertEqual(self.status(), {('mail', 'down'): 'pending', ('mail', 'up'): 'pending'})
+
+    def test_connect_failure_retries_and_final_failure_does_not(self):
+        self.reopen('mail', 'line')
+        self.incident(*[False] * 5, True, True)
+        errors = [LineError('LINE 連線失敗 TimeoutError'), LineError('LINE 結果不明 TimeoutError', final=True)]
+        sent = []
+
+        def send(text):
+            if errors:
+                raise errors.pop(0)
+            sent.append(text)
+
+        build = lambda n: build_line(n, cfg(**LINE_ENV))
+        notify_once(self.store, send, build, 'line')
+        self.assertEqual(self.status()['line', 'down'], 'pending')  # 恢復通知不得越過待送的故障通知
+        self.assertEqual((self.status()['line', 'up'], sent), ('pending', []))
+        notify_once(self.store, send, build, 'line')
+        self.assertEqual((self.status()['line', 'down'], self.status()['line', 'up']), ('failed', 'sent'))
+        self.assertEqual(len(sent), 1)
+        self.assertEqual({v for (ch, _), v in self.status().items() if ch == 'mail'}, {'pending'})
+        item = handle_api('incidents', {'from': iso_ago(7200), 'to': iso_ago(0)}, self.store, cfg(),
+                          time.time())['items'][0]
+        self.assertIn('不重送（LINE 結果不明 TimeoutError）', item['downLine'])
+        self.assertTrue(item['upLine'].startswith('已寄出'))
+        self.assertTrue(item['downMail'].startswith('未寄出'))
+
+    def test_blocked_line_does_not_delay_mail_or_probe(self):
+        import threading
+        self.reopen('mail', 'line')
+        self.incident(*[False] * 5)
+        blocked, release, mailed = threading.Event(), threading.Event(), threading.Event()
+
+        def hang(_):
+            blocked.set()
+            release.wait(10)
+            raise SystemExit  # 結束測試用執行緒
+
+        def mail(_):
+            self.assertTrue(blocked.wait(5))
+            mailed.set()
+
+        lt = threading.Thread(target=notifier_loop, args=(self.store, hang, str, threading.Event(), 'line'))
+        lt.start()
+        try:
+            notify_once(self.store, mail, str)
+            self.assertTrue(mailed.is_set())
+            self.assertTrue(lt.is_alive())
+            t0 = time.monotonic()
+            self.incident(True, True)
+            self.assertLess(time.monotonic() - t0, 1)
+            self.assertEqual(self.status(), {('mail', 'down'): 'sent', ('mail', 'up'): 'pending',
+                                             ('line', 'down'): 'pending', ('line', 'up'): 'pending'})
+        finally:
+            release.set()
+            lt.join(5)
+
+    def test_old_db_upgrades_and_disabled_channel_is_closed(self):
+        self.store.w.execute('DROP TABLE notification')
+        self.store.w.execute('CREATE TABLE notification (id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL,'
+                             ' kind TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,'
+                             ' last_error TEXT, created_at TEXT NOT NULL, sent_at TEXT)')
+        self.store.w.execute("INSERT INTO notification(incident_id, kind, status, created_at)"
+                             " VALUES (99, 'down', 'pending', ?)", (iso_ago(60),))
+        self.store.w.commit()
+        self.reopen('mail', 'line')
+        self.assertEqual(self.status(), {('mail', 'down'): 'pending'})
+        self.incident(*[False] * 5)
+        self.reopen('mail')
+        rows = self.store.read().execute('SELECT channel, status FROM notification ORDER BY id').fetchall()
+        self.assertEqual([tuple(r) for r in rows], [('mail', 'pending'), ('mail', 'pending'), ('line', 'failed')])
+
+    def test_message_shares_mail_content(self):
+        self.incident(*[False] * 5, True, True)
+        up = [n for n in self.store.pending_notifications() if n['kind'] == 'up'][0]
+        mail = build_mail(up, cfg())
+        body = mail.get_content().strip()
+        self.assertEqual(build_line(up, cfg(**LINE_ENV)), f'{mail["Subject"]}\n\n環境：測試站\n{body}')
+        self.assertEqual(build_line(up, cfg()), f'{mail["Subject"]}\n\n{body}')
+
+
+class LineSendTest(unittest.TestCase):
+    """對本機假轉送入口：請求格式，以及可重送與不可重送的分界。"""
+
+    def setUp(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.requests = requests = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                requests.append((self.path, dict(self.headers),
+                                 self.rfile.read(int(self.headers['Content-Length']))))
+                if self.path == '/slow':
+                    time.sleep(1)
+                    return
+                self.send_response({'/ok': 200, '/redirect': 302}.get(self.path, 403))
+                self.send_header('Location', '/ok')
+                self.end_headers()
+
+        self.srv = ThreadingHTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f'http://127.0.0.1:{self.srv.server_address[1]}'
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def line(self, path, base=None):
+        return Line((base or self.base) + path, 'relay-tok', 'group-1', False)
+
+    def test_multipart_request(self):
+        from email import message_from_bytes
+        text = '[主旨]\n\n@內容;<原文>'
+        self.line('/ok').send(text)
+        path, headers, body = self.requests[0]
+        self.assertEqual((path, headers['X-Relay-Token']), ('/ok', 'relay-tok'))
+        msg = message_from_bytes(b'Content-Type: ' + headers['Content-Type'].encode() + b'\r\n\r\n' + body)
+        parts = {p.get_param('name', header='content-disposition'): p.get_payload(decode=True).decode()
+                 for p in msg.get_payload()}
+        self.assertEqual(parts, {'groupId': 'group-1', 'message': text})
+
+    def test_failure_after_request_is_final(self):
+        from unittest import mock
+        from watcher import notifier
+        for path, text in (('/denied', 'HTTP 403'), ('/redirect', 'HTTP 302'), ('/slow', '結果不明')):
+            with self.subTest(path=path), mock.patch.object(notifier, 'TIMEOUT', 0.3):
+                with self.assertRaises(LineError) as cm:
+                    self.line(path).send('x')
+                self.assertTrue(cm.exception.final)
+                self.assertIn(text, str(cm.exception))
+        self.assertEqual(len(self.requests), 3)
+
+    def test_connect_failure_is_retryable(self):
+        import socket
+        with socket.socket() as sk:
+            sk.bind(('127.0.0.1', 0))
+            port = sk.getsockname()[1]  # 只佔 port 不監聽：連線被拒
+            with self.assertRaises(LineError) as cm:
+                self.line('/ok', f'http://127.0.0.1:{port}').send('x')
+        self.assertFalse(cm.exception.final)
+        # 對明文伺服器做 TLS 握手：連線未建立，訊息沒送出
+        with self.assertRaises(LineError) as cm:
+            self.line('/ok', self.base.replace('http:', 'https:')).send('x')
+        self.assertFalse(cm.exception.final)
 
 
 class ApiTest(TempStore):

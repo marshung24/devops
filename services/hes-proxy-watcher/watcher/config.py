@@ -1,6 +1,7 @@
 """設定：只從環境變數讀（變數定義見 .env.example）；逾時為固定值，不開放設定。"""
 import os
 from dataclasses import dataclass, fields
+from urllib.parse import urlsplit
 
 TARGETS = ('nifi', 'backend', 'frontend', 'login')
 TIMEOUT = 10
@@ -14,7 +15,7 @@ REQUIRED = ('HES_TARGET_HOST', 'NIFI_PG_ID', 'HES_LOGIN_USERID', 'HES_LOGIN_PASS
             'GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN',
             'MAIL_FROM', 'MAIL_TO', 'DASHBOARD_URL')
 # 印出設定時遮蔽的欄位
-SECRETS = {'login_passwd', 'gmail_client_secret', 'gmail_refresh_token'}
+SECRETS = {'login_passwd', 'gmail_client_secret', 'gmail_refresh_token', 'line_group_id', 'line_relay_token'}
 
 
 class ConfigError(Exception):
@@ -46,12 +47,21 @@ class Config:
     gmail_refresh_token: str
     mail_from: str
     mail_to: tuple
+    line_relay_url: str
+    line_relay_token: str
+    line_group_id: str
+    line_env_label: str
     dashboard_url: str
     retention_days: int
 
     def interval(self, target):
         """對象的檢查週期（秒）：登入另計，其餘共用。"""
         return self.login_interval_sec if target == 'login' else self.check_interval_sec
+
+    @property
+    def line_enabled(self):
+        """是否啟用 LINE 通知；load() 已確保 URL 與接收對象同時有值或同時為空。"""
+        return bool(self.line_relay_url)
 
     def target_url(self, target):
         """對象的觀測位置（設定的 URL），供信件與共用入口判定。"""
@@ -70,6 +80,12 @@ def load(env=os.environ):
     missing = [k for k in REQUIRED if not get(k)]
     if missing:
         raise ConfigError('缺少必填變數：' + ', '.join(missing))
+    # 只設一半或網址不完整時在啟動就擋下，避免以為 LINE 已啟用
+    relay = get('LINE_RELAY_URL')
+    if bool(relay) != bool(get('LINE_GROUP_ID')):
+        raise ConfigError('LINE_RELAY_URL 與 LINE_GROUP_ID 須同時設定或同時留空')
+    if relay and not (relay.startswith(('http://', 'https://')) and urlsplit(relay).hostname):
+        raise ConfigError('LINE_RELAY_URL 須為完整的 http(s) 網址')
     host = get('HES_TARGET_HOST')
     entry = f'https://{host}'
     bad = []
@@ -107,6 +123,10 @@ def load(env=os.environ):
         gmail_refresh_token=get('GMAIL_REFRESH_TOKEN'),
         mail_from=get('MAIL_FROM'),
         mail_to=tuple(a.strip() for a in get('MAIL_TO').split(',') if a.strip()),
+        line_relay_url=relay,
+        line_relay_token=get('LINE_RELAY_TOKEN'),
+        line_group_id=get('LINE_GROUP_ID'),
+        line_env_label=get('LINE_ENV_LABEL'),
         dashboard_url=get('DASHBOARD_URL'),
         retention_days=num('RETENTION_DAYS', '30', int),
     )
