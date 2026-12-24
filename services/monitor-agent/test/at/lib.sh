@@ -184,3 +184,52 @@ judge() {
   fi
 }
 note() { echo "  -- $*"; }
+
+# ---- T04-TH01 轉送上游 ----
+
+# 上游容器 <前綴>-up 以網路別名 up-a.test、up-b.test、alias-a.test 提供：up-a.test:8443（HTTPS，憑證 SAN 只有 up-a.test）、
+# up-b.test:8444（HTTPS）、up-a.test:8080（HTTP，與 8443 同屬上游 a）；請求紀錄 /share/relay/requests.jsonl
+RELAY_URL=https://localhost:9851
+UP_LOG=/share/relay/requests.jsonl
+# relay_up：產上游憑證與轉送 token（收集器 secrets/relay-token、tester ~/relay-token），起上游容器並等它可連
+relay_up() {
+  dx sh -c 'set -e; d=/share/relay; install -d -m 0755 $d; : > $d/requests.jsonl; chmod 0666 $d/requests.jsonl
+    for n in a b; do
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj "/CN=up-$n.test" \
+        -addext "subjectAltName=DNS:up-$n.test" -keyout $d/up-$n.key -out $d/up-$n.crt 2>/dev/null
+      install -m 0644 -o root -g root $d/up-$n.crt /etc/monitor-agent/tls/up-$n.pem
+    done
+    openssl rand -hex 32 > /etc/monitor-agent/secrets/relay-token
+    chown monitor-agent:monitor-agent /etc/monitor-agent/secrets/relay-token && chmod 0600 /etc/monitor-agent/secrets/relay-token
+    install -m 0600 -o tester -g tester /etc/monitor-agent/secrets/relay-token /home/tester/relay-token'
+  docker run -d --label "ma.env=$MA_ENV" --name "$MA_ENV-up" --hostname up --network "$MA_ENV-net" \
+    --network-alias up-a.test --network-alias up-b.test --network-alias alias-a.test -v "$MA_ENV-share:/share" "$MA_ENV-img" \
+    python3 /opt/ma-test/env/relayup.py "$UP_LOG" a:8443:/share/relay/up-a.crt:/share/relay/up-a.key \
+    b:8444:/share/relay/up-b.crt:/share/relay/up-b.key a:8080 >/dev/null
+  up_ready() { dx sh -c 'curl -s -o /dev/null --cacert /etc/monitor-agent/tls/up-b.pem https://up-b.test:8444/ready'; }
+  wait_until 30 up_ready || { echo "relay upstream did not start" >&2; return 1; }
+  dx sh -c ": > $UP_LOG"
+  RT=$(tester cat /home/tester/relay-token) AT=$(tester cat /home/tester/api-token)
+}
+
+# relay_conf <allow_cidrs TOML> <a 的 url> [a 的 ca_file]：轉送區段，b → https://up-b.test:8444（ca_file 給齊）
+relay_conf() {
+  printf '\n[relay]\nenabled = true\nallow_cidrs = %s\ntoken_file = "secrets/relay-token"\n' "$1"
+  printf '\n[[relay.target]]\ntag = "a"\nurl = "%s"\n' "$2"
+  [[ -z ${3:-} ]] || printf 'ca_file = "%s"\n' "$3"
+  printf '\n[[relay.target]]\ntag = "b"\nurl = "https://up-b.test:8444"\nca_file = "tls/up-b.pem"\n'
+}
+RELAY_ALLOW='["127.0.0.1/32", "::1/128"]'
+RELAY_A=(https://up-a.test:8443/base tls/up-a.pem)
+
+# rcall <路徑> [curl 參數...]：tester 經收集器 API 呼叫，印「HTTP 狀態 錯誤代碼」（非封套為 -）；body 留在容器 /tmp/rbody
+rcall() {
+  tester sh -c 'p=$1; shift; c=$(curl -s -o /tmp/rbody -D /tmp/rhdr -w "%{http_code}" --cacert ~/agent.crt "$@" "https://localhost:9851$p")
+    e=$(jq -r ".error.code // \"-\"" /tmp/rbody 2>/dev/null) || e=-; echo "$c ${e:--}"' _ "$@"
+}
+# 轉送 token 與 API token 的 curl 標頭參數
+PA() { echo "Proxy-Authorization: Bearer $RT"; }
+AA() { echo "Authorization: Bearer $AT"; }
+up_count() { dx sh -c "wc -l < $UP_LOG"; }
+# up_since <行數>：上游紀錄第 n 行之後的請求（JSON Lines）
+up_since() { dx sh -c 'tail -n +$(($1 + 1)) "$2"' _ "$1" "$UP_LOG"; }
