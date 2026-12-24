@@ -22,6 +22,13 @@ const (
 	CodeAckBeyondDelivered = "ack_beyond_delivered"
 	CodeStoreUnavailable   = "store_unavailable"
 	CodeInternalError      = "internal_error"
+	// 轉送（D04-IF02）
+	CodeRelayUnauthorized   = "relay_unauthorized"
+	CodeUnknownRelayTarget  = "unknown_relay_target"
+	CodeRelayBusy           = "relay_busy"
+	CodeRequestTooLarge     = "request_too_large"
+	CodeUpstreamUnreachable = "upstream_unreachable"
+	CodeUpstreamTimeout     = "upstream_timeout"
 )
 
 // codeInfo 是每個代碼對應的 HTTP 狀態與固定訊息
@@ -38,6 +45,13 @@ var codeInfo = map[string]struct {
 	CodeAckBeyondDelivered: {http.StatusConflict, "upto_seq is beyond the delivered range; fetch a new batch"},
 	CodeStoreUnavailable:   {http.StatusServiceUnavailable, "local store is unavailable"},
 	CodeInternalError:      {http.StatusInternalServerError, "internal error"},
+	// 轉送（D04-IF02）
+	CodeRelayUnauthorized:   {http.StatusUnauthorized, "missing or invalid relay token in Proxy-Authorization"},
+	CodeUnknownRelayTarget:  {http.StatusNotFound, "no such relay target"},
+	CodeRelayBusy:           {http.StatusServiceUnavailable, "too many relays in progress"},
+	CodeRequestTooLarge:     {http.StatusRequestEntityTooLarge, "request body is too large"},
+	CodeUpstreamUnreachable: {http.StatusBadGateway, "upstream is unreachable or failed TLS verification"},
+	CodeUpstreamTimeout:     {http.StatusGatewayTimeout, "upstream did not respond in time"},
 }
 
 // ErrorEnvelope 是非 200 回應的 body：{"error":{"code":…,"message":…}}；測試取值工具解碼時引用同一型別
@@ -85,6 +99,15 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, code string) {
 		}
 		s.log.Warn("api: request rejected", "ip", ip, "method", clip(r.Method), "path", clip(r.URL.Path),
 			"status", info.status, "code", code)
+	}
+	writeError(w, code)
+}
+
+// writeError 只寫出代碼對應的錯誤封套，不記 log；未知代碼以 internal_error 回應
+func writeError(w http.ResponseWriter, code string) {
+	info, ok := codeInfo[code]
+	if !ok {
+		code, info = CodeInternalError, codeInfo[CodeInternalError]
 	}
 	writeJSON(w, info.status, ErrorEnvelope{ErrorDetail{code, info.message}})
 }

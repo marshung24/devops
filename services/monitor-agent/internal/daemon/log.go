@@ -12,11 +12,11 @@ import (
 )
 
 // logAttrs 是允許輸出的屬性鍵（D01-FL10）；message 承載其他層錯誤的訊息，其不含機密由各自契約保證；
-// ip、method、path 是 API 被拒與 5xx 請求的紀錄欄位（D01-FL27）
+// ip、method、path 是 API 被拒與 5xx 請求的紀錄欄位（D01-FL27）；tag 是轉送標籤（D04-FL01）
 var logAttrs = map[string]bool{
 	"item_id": true, "module": true, "status": true, "code": true, "message": true, "version": true,
 	"duration_ms": true, "pid": true, "config_path": true, "script_path": true,
-	"ip": true, "method": true, "path": true,
+	"ip": true, "method": true, "path": true, "tag": true,
 }
 
 // NewLogger 建立寫到 w（正式為 os.Stderr）的 logger；level 由 --log-level 決定，預設 info。

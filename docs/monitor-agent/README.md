@@ -84,6 +84,7 @@
 | 多值能力 | **同一次讀取＋同一實例參數的量合成一個能力**，一次執行回全部欄位、每欄各帶狀態 | 依主題合併（如全部主機資訊一個能力）：週期、成本與失敗範圍綁在一起。代價是 `os_release`、`cpu_count` 等同主題不同來源者仍為單值 |
 | HTTP 檢查 | **單一 `http.response`**：一次 GET 取狀態碼，依參數加關鍵字與具名 JSON 欄 | 新舊能力並存：同一次 GET 有兩種寫法、兩份實作。代價是只看狀態碼的項目也要改用新能力名 |
 | 暫存升版 | **v1 暫存不遷移**：開啟 v1 檔回 `schema_too_old`，刪除狀態目錄後重啟 | 寫 v1 → v2 遷移：v1 只存在於未發布的試裝，舊紀錄引用的能力在新版已不存在。代價是試裝主機要刪除狀態目錄 |
+| 中央連不到的服務 | **既有 API 埠上的反向代理（轉送）**：中央依標籤選事先約定的上游，收集器終止 TLS 後轉送、串流回應；專用白名單與 token，預設關閉 | CONNECT 正向代理：要另開明文埠、token 明文傳送，且上游不限於約定服務。代價是收集器看得到轉送內容，只能改 URL 或簽名綁定主機的呼叫端用不了 |
 | 特定應用檢查 | **通用流程寫成隨附 script**，應用的 URL、欄位與成功條件只寫在主機項目設定，帳密走 secret 引用 | 做成內建模組：流程隨應用而異，放進收集器就要為每個應用改版 |
 
 **首版不做**：
@@ -183,7 +184,7 @@
 - **可寫探測**：背景在狀態目錄建立、寫入（含 fsync）並刪除暫時檔 `.write-probe`，啟動時一次、之後每 60 秒一次；成功且暫存最近一次寫入成功才算可寫。不開 `store.db` 及其 `-wal`、`-shm`，因關閉會釋放 SQLite 的鎖。探測不在請求路徑上，不可寫最多延遲 60 秒反映；轉為不可寫與恢復時各記一次 warn。
 - **log**：`log/slog` TextHandler 寫到 stderr（Linux 由 journald 收集），或寫到 `--log-file` 指定的檔案（macOS 範本採用），時間為 UTC，等級由 `--log-level` 決定、預設 `info`。
   - `--log-file` 檔案超過 10 MiB 時改名為 `<檔名>.1`（覆蓋舊的）再開新檔，磁碟占用至多約 20 MiB。未採 launchd `StandardErrorPath` 搭配 newsyslog，因 launchd 持有開啟中的檔案，改名式輪替後仍寫舊檔，占用無上限。
-  - 屬性只留白名單鍵：`item_id`、`module`、`status`、`code`、`message`、`version`、`duration_ms`、`pid`、`config_path`、`script_path`，以及 API 被拒請求用的 `ip`、`method`、`path`；白名單外的鍵與群組內屬性一律丟棄。其他層錯誤只輸出代碼（`code`）與訊息（`message`），訊息不含機密由該層契約保證。
+  - 屬性只留白名單鍵：`item_id`、`module`、`status`、`code`、`message`、`version`、`duration_ms`、`pid`、`config_path`、`script_path`，以及 API 被拒請求用的 `ip`、`method`、`path` 與轉送用的 `tag`；白名單外的鍵與群組內屬性一律丟棄。其他層錯誤只輸出代碼（`code`）與訊息（`message`），訊息不含機密由該層契約保證。
   - info：啟動、reload 成功（`version`）、停止。warn：reload 失敗的每項原因、暫存寫入或探測轉為失敗與恢復。debug：每一輪的 `item_id`、`status`、`duration_ms`（略過無耗時）。
 
 ## 設定契約
@@ -340,7 +341,7 @@
 
   | 操作 | 語意 |
   |---|---|
-  | `New(cfg, store, health, logger)` | 取快照的收集器層級設定（`config.Collector`：agent_id、監聽位址、白名單、憑證、私鑰與 token 的內容），解析 TLS 材料；材料不合法回錯誤。不開 port、不讀檔 |
+  | `New(cfg, store, health, logger)` | 取快照的收集器層級設定（`config.Collector`：agent_id、監聽位址、白名單、憑證、私鑰與 token 的內容，及轉送設定），解析 TLS 材料；材料不合法回錯誤。不開 port、不讀檔 |
   | `Start(ctx)` | 同步 bind，失敗（含 port 被占）立即回錯、不重試、不搶占；成功後才在背景服務。`ctx` 是所有請求的基底 context，取消它時進行中的暫存呼叫跟著取消 |
   | `Err()` | 運行期非預期停止時送出一個錯誤；`Shutdown` 造成的停止不送。收到後的處置由 Daemon 層決定 |
   | `Shutdown(ctx)` | 停止接受新連線，等進行中請求到 `ctx` 期限；逾期就強制關閉並回期限錯誤 |
@@ -362,6 +363,23 @@
   1. 來源：`api.allow_cidrs` 非空時，TCP 連線對端 IP 須落在任一 CIDR，否則 403 `forbidden_source`。IPv4 映射的 IPv6 位址先還原成 IPv4；不採信 `X-Forwarded-For` 等標頭。
   2. token：取 `Authorization: Bearer <token>`，scheme 不分大小寫；缺少、格式不符與錯誤都回 401 `unauthorized` 並附 `WWW-Authenticate: Bearer`，不區分原因。兩邊先取 SHA-256 摘要再常數時間比較；未採直接比原文，因長度不同會提早返回、洩漏 token 長度。記憶體只留 token 摘要。
   3. 路由：路徑不存在回 404 `not_found`；方法不符回 405 `method_not_allowed` 並附 `Allow`。身分檢查在路由之前，未授權者看不出哪些路徑存在。
+- **轉送**（`<METHOD> /v1/relay/<tag>[/<rest>][?<query>]`，程式在 `internal/api/relay.go`）：`[relay]` 啟用時才有；關閉時這組路徑走上述閘門，結果同不存在的路徑。設定見服務 README〈設定〉、呼叫方式見服務 README〈轉送〉。
+  - 閘門：`/v1/relay/` 前綴改走轉送閘門，不經上述來源與 token 檢查。來源只看 TCP 對端是否落在 `relay.allow_cidrs`；身分取 `Proxy-Authorization: Bearer <轉送 token>`，比較方式同 API token。轉送 token 與 API token 互不相通：API token 不能轉送，轉送 token 拿去取批、健康、ACK 一律 401 `unauthorized`。
+  - 依序檢查：來源 → token → 方法（拒 CONNECT、TRACE）與 `Upgrade` → 標籤 → `rest` 不含 `.`、`..` 段（解碼後判斷，含 `%2e`、`%2f` 形式）→ `Content-Length` 不超過 1 MiB → 取名額。都在轉送前，被拒請求不觸及上游。
+  - 改寫：上游 URL＝`url` 的路徑（去尾斜線）接 `/<rest>`，`rest` 為空時就是 `url`；query 原字串接上；`Host` 為上游主機。刪 hop-by-hop 標頭（含 `Connection` 列出者與 `Proxy-Authorization`）、`Forwarded` 與所有 `X-Forwarded-*`，不加轉送標頭，也不補 `Accept-Encoding` 與 `User-Agent`；`Authorization` 等其餘標頭原樣轉給上游。
+  - 回應：上游的狀態、標頭與 body 原樣串流回去，3xx 不跟隨、`Location` 不改寫。收集器自己產生的錯誤用錯誤封套；回應標頭送出後才出錯就中斷連線。
+  - 上游 TLS：https 上游驗憑證與主機名，有 `ca_file` 只信它，否則用系統 CA；不提供略過驗證。不用環境變數的代理設定。
+  - 上限（程式常數）：
+
+    | 項目 | 值 | 說明 |
+    |---|---|---|
+    | 並行轉送 | 16 | 滿了不排隊，回 503 `relay_busy`；取批、健康不占這些名額 |
+    | 請求 body | 1 MiB | 先看 `Content-Length`、再於讀入時計（含 chunked）；body 讀完才送上游 |
+    | 撥出、上游 TLS 握手 | 各 10 s | 逾時 504 |
+    | 等上游回應標頭 | 30 s | 逾時 504 |
+    | 單次轉送總期限 | 60 s | 含讀 body 與寫回應；以連線讀寫 deadline 執行，中央不讀回應也會在期限到時中斷 |
+
+  - log：每個轉送一筆，上游有回應記 info、其餘記 warn；欄位為來源 IP、標籤、方法、HTTP 狀態、錯誤代碼與耗時，不記 `rest`、query、標頭與 body。與下述 API log 共用每分鐘 60 筆的限速。
 - **log**：只記被拒（401、403）與 5xx 的請求：時間、來源 IP、方法、路徑、HTTP 狀態與錯誤代碼；不記標頭與 body。這些與 TLS 握手錯誤都不需認證即可觸發，API 層 log 合計每分鐘至多 60 筆（含上一分鐘的丟棄筆數摘要），超過的丟棄；方法與路徑各截到 256 bytes。未採逐筆全記，因連得到 port 者就能灌爆 log 所在磁碟。
 - **錯誤封套**：非 200 回應的 body 一律為 `{"error":{"code":"<snake_case>","message":"<人讀訊息>"}}`，`Content-Type: application/json`；`message` 是每個代碼固定的訊息，不含 token、請求內容或機密。所有 JSON 回應加 `Cache-Control: no-store`。
 - **錯誤代碼**（唯一清單在 `internal/api/errors.go`，發布後不改名）：
@@ -377,6 +395,14 @@
   | `ack_beyond_delivered` | 409 | 暫存回 `ack_beyond_delivered` | ACK |
   | `store_unavailable` | 503 | 暫存回 `store_unavailable`、`store_corrupt`，或呼叫逾期、被取消（`canceled`） | 取批、ACK |
   | `internal_error` | 500 | 非預期錯誤，含其餘暫存代碼 | 全部 |
+  | `relay_unauthorized` | 401 | `Proxy-Authorization` 缺少、格式不符或錯誤（帶 API token 也是） | 轉送 |
+  | `unknown_relay_target` | 404 | 標籤不在轉送表 | 轉送 |
+  | `request_too_large` | 413 | body 超過 1 MiB | 轉送 |
+  | `relay_busy` | 503 | 已有 16 個轉送在進行 | 轉送 |
+  | `upstream_unreachable` | 502 | 上游解析失敗、拒連、TLS 驗證失敗，或回應標頭前斷線 | 轉送 |
+  | `upstream_timeout` | 504 | 撥出、TLS 握手、等回應標頭逾時，或超過總期限 | 轉送 |
+
+  轉送另用 `forbidden_source`（`relay.allow_cidrs`）、`method_not_allowed`（CONNECT、TRACE，附 `Allow`）與 `invalid_request`（帶 `Upgrade`、`rest` 含點段）。
 
   被拒或出錯的請求都不刪資料；ACK 是否刪除只看暫存的交易結果。
 - **健康端點** `GET /v1/health`：經同一閘門與 token，無 body、無參數。200 回 `application/json`，body 為健康快照（欄位與語意見〈Daemon：健康快照〉），只序列化、不增減欄位，路徑上不讀暫存，所以暫存不可寫時仍回 200，由 `storage.writable`、`storage.usage.last_write_ok` 表示。錯誤只有上表端點為「全部」的代碼。
@@ -430,6 +456,7 @@
 | 主機時鐘錯誤或回校 | 排程只看單調時鐘，不受牆鐘跳動影響；`observed_at` 照實記錄，不補償也不夾限，可能早於 `slot_at`。保留時間依觀測時刻判定，時鐘大幅回撥時會多留或多丟 |
 | 身分重複（複製 VM、還原暫存備份） | 同機由單一實例鎖擋下；跨主機複製須在部署時改 `agent.id`。暫存檔被還原成舊副本時會重用資料身分 |
 | counter 重設辨識不全 | 重設後累加超過前值時，只看數值下降辨識不到。能力目錄列出重設來源，辨識不到的區間由中央標為未知，速率不保證正確 |
+| 轉送內容經過收集器 | 收集器終止 TLS，看得到中央送出的內容與憑證；log 不記標頭與 body，轉送 token 走既有 TLS。http 上游那一段（收集器→上游）為明文，只用於受管端可信網段的約定服務 |
 | macOS 依賴 purego | Go 升版可能使 purego 失效；處置見〈Plugin 層〉的 macOS CPU 與記憶體 |
 
 ### 驗證範圍

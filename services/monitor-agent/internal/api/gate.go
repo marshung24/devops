@@ -11,8 +11,13 @@ import (
 	"strings"
 )
 
-// ServeHTTP 是閘門：來源 → token → 路由；403、401 在路由之前，所以不存在的路徑也先要求身分
+// ServeHTTP 是閘門：轉送啟用時 /v1/relay/ 前綴改走轉送閘門（D04-FL01）；
+// 其餘依來源 → token → 路由，403、401 在路由之前，所以不存在的路徑也先要求身分
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.relay != nil && strings.HasPrefix(r.URL.EscapedPath(), relayPrefix) {
+		s.serveRelay(w, r)
+		return
+	}
 	if len(s.allow) > 0 && !s.allowed(r) {
 		s.fail(w, r, CodeForbiddenSource)
 		return
@@ -43,15 +48,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // allowed 判定對端位址是否落在任一白名單 CIDR；位址無法解析視為不通過
 func (s *Server) allowed(r *http.Request) bool {
 	ip, ok := peerAddr(r)
-	if !ok {
-		return false
-	}
-	for _, p := range s.allow {
-		if p.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return ok && containsAddr(s.allow, ip)
 }
 
 // peerAddr 取 TCP 連線的對端 IP（不採信 X-Forwarded-For 等標頭）；IPv4 映射的 IPv6 還原成 IPv4，並去掉 zone
@@ -63,13 +60,28 @@ func peerAddr(r *http.Request) (netip.Addr, bool) {
 	return ap.Addr().Unmap().WithZone(""), true
 }
 
-// authorized 比對 Authorization: Bearer <token>（scheme 不分大小寫）；缺少、格式不符與錯誤一律不通過。
-// 兩邊先取 SHA-256 摘要再常數時間比較；未採直接比原文，因長度不同會提早返回洩漏長度。
+// authorized 比對 Authorization: Bearer <token>；缺少、格式不符與錯誤一律不通過
 func (s *Server) authorized(r *http.Request) bool {
-	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	return bearerMatches(r.Header.Get("Authorization"), s.tokenSum)
+}
+
+// containsAddr 判定位址是否落在任一前綴
+func containsAddr(ps []netip.Prefix, ip netip.Addr) bool {
+	for _, p := range ps {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// bearerMatches 比對 "Bearer <token>"（scheme 不分大小寫）與 token 摘要；API 與轉送閘門共用。
+// 兩邊先取 SHA-256 摘要再常數時間比較；未採直接比原文，因長度不同會提早返回洩漏長度。
+func bearerMatches(header string, sum [sha256.Size]byte) bool {
+	scheme, token, ok := strings.Cut(header, " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
 		return false
 	}
-	sum := sha256.Sum256([]byte(token))
-	return subtle.ConstantTimeCompare(sum[:], s.tokenSum[:]) == 1
+	got := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(got[:], sum[:]) == 1
 }
