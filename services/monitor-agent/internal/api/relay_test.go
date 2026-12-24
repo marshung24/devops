@@ -589,6 +589,11 @@ func TestTC07RelaySlowBody(t *testing.T) {
 	if a.count() != 0 {
 		t.Errorf("slow body reached upstream: %d", a.count())
 	}
+	// 回應可能因寫入期限同時到期而送不出，分類以 log 為準
+	waitFor(t, func() bool { return strings.Contains(f.logs.String(), "code=upstream_timeout") })
+	if logs := f.logs.String(); !strings.Contains(logs, "status=504") || strings.Contains(logs, "code=invalid_request") {
+		t.Errorf("slow body log: %s", logs)
+	}
 	if r := f.do(t, "GET", "/v1/relay/a/x", bearerRelay, nil, nil); r.StatusCode != http.StatusOK {
 		t.Errorf("after slow body: %d", r.StatusCode)
 	}
