@@ -520,16 +520,22 @@ func TestTC07RelayDisabled(t *testing.T) {
 func TestTC08RelayRewrite(t *testing.T) {
 	for _, c := range []struct {
 		base, path, query, want string
+		force                   bool // 帶空 query 的 ?
 	}{
-		{"https://up.test/base", "/v1/relay/a/x/y", "q=1&r=%20", "https://up.test/base/x/y?q=1&r=%20"},
-		{"https://up.test/base/", "/v1/relay/a/x", "", "https://up.test/base/x"},
-		{"https://up.test/base/", "/v1/relay/a", "", "https://up.test/base/"},
-		{"https://up.test/base", "/v1/relay/a/", "", "https://up.test/base/"},
-		{"http://up.test:8080", "/v1/relay/a", "a=%2F", "http://up.test:8080/?a=%2F"},
-		{"https://up.test", "/v1/relay/a/x%2Fy%20z", "", "https://up.test/x%2Fy%20z"},
+		{"https://up.test/base", "/v1/relay/a/x/y", "q=1&r=%20", "https://up.test/base/x/y?q=1&r=%20", false},
+		{"https://up.test/base/", "/v1/relay/a/x", "", "https://up.test/base/x", false},
+		{"https://up.test/base/", "/v1/relay/a", "", "https://up.test/base/", false},
+		{"https://up.test/base", "/v1/relay/a/", "", "https://up.test/base/", false},
+		{"http://up.test:8080", "/v1/relay/a", "a=%2F", "http://up.test:8080/?a=%2F", false},
+		{"https://up.test", "/v1/relay/a/x%2Fy%20z", "", "https://up.test/x%2Fy%20z", false},
+		{"https://up.test/base", "/v1/relay/a/items", "", "https://up.test/base/items?", true},
 	} {
 		base, _ := url.Parse(c.base)
-		in := httptest.NewRequest("GET", c.path+"?"+c.query, nil)
+		target := c.path
+		if c.query != "" || c.force {
+			target += "?" + c.query
+		}
+		in := httptest.NewRequest("GET", target, nil)
 		out := in.Clone(in.Context())
 		out.Header = http.Header{
 			"Authorization":       {"Bearer up"},
@@ -561,4 +567,29 @@ func waitFor(t *testing.T, cond func() bool) {
 		}
 	}
 	t.Fatal("condition not met in 5 s")
+}
+
+// T04-TC07：中央慢送 body 超過總期限時以 504 結束（或連線被斷），上游 0 請求、名額釋放
+func TestTC07RelaySlowBody(t *testing.T) {
+	f, a, _ := twoUpstreams(t, testRelayLimits)
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte("x"))
+		time.Sleep(2 * testRelayLimits.total)
+		pw.Close()
+	}()
+	req, _ := http.NewRequest("POST", f.front.URL+"/v1/relay/a/x", pr)
+	req.Header.Set("Proxy-Authorization", bearerRelay)
+	if r, err := f.client.Do(req); err == nil {
+		r.Body.Close()
+		if r.StatusCode != http.StatusGatewayTimeout {
+			t.Errorf("slow body: %d, want 504", r.StatusCode)
+		}
+	}
+	if a.count() != 0 {
+		t.Errorf("slow body reached upstream: %d", a.count())
+	}
+	if r := f.do(t, "GET", "/v1/relay/a/x", bearerRelay, nil, nil); r.StatusCode != http.StatusOK {
+		t.Errorf("after slow body: %d", r.StatusCode)
+	}
 }

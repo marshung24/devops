@@ -121,6 +121,7 @@ func rewriteTo(base *url.URL) func(*httputil.ProxyRequest) {
 	return func(pr *httputil.ProxyRequest) {
 		rest := relayRest(pr.In.URL.EscapedPath())
 		pr.Out.URL = upstreamURL(base, rest, pr.In.URL.RawQuery)
+		pr.Out.URL.ForceQuery = pr.In.URL.ForceQuery // 空 query 的 ? 也原樣保留
 		pr.Out.Host = ""
 		for k := range pr.Out.Header {
 			switch ck := http.CanonicalHeaderKey(k); {
@@ -290,9 +291,13 @@ func (s *Server) serveRelay(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(rw, r.Body, rl.limits.maxBody))
 	if err != nil {
 		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
+		var ne net.Error
+		switch {
+		case errors.As(err, &mbe):
 			reject(CodeRequestTooLarge)
-		} else {
+		case errors.As(err, &ne) && ne.Timeout():
+			reject(CodeUpstreamTimeout) // 讀 body 超過總期限，同總期限逾時（連線可能已無法回應）
+		default:
 			reject(CodeInvalidRequest)
 		}
 		return
