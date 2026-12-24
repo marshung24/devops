@@ -311,7 +311,7 @@
   var state = {
     filters: { range: '24h', from: '', to: '', target: '', outcome: '' },
     retentionDays: 30,
-    confirmRule: '連續失敗達確認次數才成立事故並寄故障信，故障中連續成功達確認次數才恢復並寄恢復信。', // overview 載入後換成實際次數
+    confirmRule: '連續失敗達確認次數才成立事故並發故障通知，故障中連續成功達確認次數才恢復並發恢復通知。', // overview 載入後換成實際次數
     activeTab: 'summary',
     dirty: { summary: true, results: true, incidents: true },
     results: newPaging(),
@@ -435,7 +435,7 @@
   function loadOverview() {
     return apiFetch('overview').then(function (d) {
       state.retentionDays = d.retentionDays;
-      state.confirmRule = '連續 ' + d.failConfirm + ' 次失敗才成立事故並寄故障信，故障中連續 ' + d.okConfirm + ' 次成功才恢復並寄恢復信。';
+      state.confirmRule = '連續 ' + d.failConfirm + ' 次失敗才成立事故並發故障通知，故障中連續 ' + d.okConfirm + ' 次成功才恢復並發恢復通知。';
       document.getElementById('statusHelp').setAttribute('data-help', STATUS_HELP + state.confirmRule);
       document.getElementById('rangeHint').textContent = '預設區間每 30 秒自動更新；自訂日期不自動更新。最長 ' +
         d.retentionDays + ' 天（紀錄保留期）。';
@@ -610,7 +610,8 @@
         return '<tr class="row-clickable" data-incident="' + i.id + '"><td>' + i.id + '</td><td>' + esc(i.label) + '</td>' +
           '<td>' + esc(fmtTime(i.firstFailAt)) + '</td><td>' + esc(fmtDuration(i.durationSec)) + (i.recoveredAt ? '' : '（持續中）') +
           '</td><td>' + esc(fmtTime(i.recoveredAt)) + '</td><td>' + esc(i.lastError || '—') + '</td>' +
-          '<td class="wrap">' + esc(i.downMail) + '</td><td class="wrap">' + esc(i.upMail) + '</td></tr>';
+          '<td class="wrap">' + esc(i.downMail) + (i.downLine ? '<br>LINE：' + esc(i.downLine) : '') +
+          '</td><td class="wrap">' + esc(i.upMail) + (i.upLine ? '<br>LINE：' + esc(i.upLine) : '') + '</td></tr>';
       }).join('');
       document.getElementById('incidentsNote').textContent = (d.truncated ? '只列最新 200 筆。' : '') + '點任一列可下鑽該事故期間的檢查記錄。';
       showState('incidents', null);
@@ -779,7 +780,7 @@
         '<p>新到舊排列，每頁 50 筆，只能「下一頁」往較舊翻或回第一頁。</p>' },
     { id: 'incidents', target: '[data-tour-id="incidents-tab"]', title: '⑦ 事故與下鑽',
       beforeShow: function (next) { switchTab('incidents').then(next, next); },
-      body: '<p>列出與區間重疊的事故，含持續時間與<strong>故障信、恢復信</strong>的寄送狀態；信未寄出時會顯示嘗試次數與最後錯誤。</p>' +
+      body: '<p>列出與區間重疊的事故，含持續時間與<strong>故障信、恢復信</strong>的寄送狀態（啟用 LINE 時同格另列）；未寄出時會顯示嘗試次數與最後錯誤。</p>' +
         '<p>點任一列可<strong>下鑽</strong>該事故期間的檢查記錄（本步驟僅說明，不會開啟面板）。</p>' },
     { id: 'replay', target: '[data-tour-id="replay"]', title: '⑧ 隨時可以重看導覽',
       body: '<p>導覽看完了！之後想再看一次，按這個<strong>「導覽」</strong>按鈕即可重播。</p>' }
