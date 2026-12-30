@@ -147,7 +147,7 @@ def incident_text(n, cfg):
         lasted = (parse_iso(n['recovered_at']) - parse_iso(n['first_fail_at'])).total_seconds()
         lines += [f'恢復時間：{local_time(n["recovered_at"])}', f'持續時間：{duration_text(lasted)}']
     lines += [f'事故 ID：{n["incident_id"]}', f'狀態網頁：{cfg.dashboard_url}']
-    return f'[hes-proxy-watcher] {label} {"恢復" if up else "故障"}', lines
+    return f'{"✅" if up else "🚨"} [hes-proxy-watcher] {label} {"恢復" if up else "故障"}', lines
 
 
 def build_mail(n, cfg):

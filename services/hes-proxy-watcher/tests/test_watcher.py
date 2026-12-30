@@ -287,7 +287,7 @@ class NotifyTest(TempStore):
         rows = {r['kind']: r for r in self.store.read().execute('SELECT * FROM notification')}
         self.assertEqual({r['status'] for r in rows.values()}, {'sent'})
         self.assertLessEqual(rows['down']['sent_at'], rows['up']['sent_at'])
-        self.assertEqual(sent, ['[hes-proxy-watcher] 後端 故障', '[hes-proxy-watcher] 後端 恢復'])
+        self.assertEqual(sent, ['🚨 [hes-proxy-watcher] 後端 故障', '✅ [hes-proxy-watcher] 後端 恢復'])
 
     def test_mail_body(self):
         base = time.time() - 3600
