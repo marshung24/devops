@@ -64,6 +64,7 @@ LINE 轉送 API 只收獲准主機的連線，所以由其中一台的 nginx 代
 | 目的 | 指令 |
 |---|---|
 | 改 `.env` 後套用 | 本機改 `.env.<主機名>` 後 `tools/install.sh` 同步，再於主機 `docker compose up -d`（帳密與網域在 label，restart 不會更新） |
+| 新增狀態頁帳號 | `./add-user.sh <帳號>`，依提示輸入密碼；自動套用並試登入。只改主機 `.env`，完成後把 `WATCHER_AUTH_USERS` 抄回本機 `.env.<主機名>`，否則下次同步會蓋掉 |
 | 看 log | `docker compose logs -f watcher`（json-file，10 MB×3 輪替） |
 | 查最新結果 | `docker compose exec watcher python -c "import sqlite3; c=sqlite3.connect('/data/watcher.db'); [print(r) for r in c.execute('select target,started_at,ok,stage,error_code,summary from probe_result order by id desc limit 8')]"` |
 | 查未送出的通知 | 同上，SQL 改 `select * from notification where status<>'sent'`；`channel` 為管道，`next_at` 為 LINE 下次重送時間（UTC），`failed` 不再重送 |
