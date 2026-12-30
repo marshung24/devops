@@ -112,16 +112,47 @@ tools/run.sh up vpn-router <主機> netbird
 3. **指定轉送主機**：在同一 Network 按 Add Routing Peer，選 `NB_PEER_HOSTNAME` 對應的 peer，開 Masquerade（目的端沒有回 NetBird 網段的路由，回程靠它）。同一 Network 的網段都由這台轉送；要由別台轉送的網段另建 Network。
 4. **設權限**：Access Control → Add Policy，來源群組 `Remote-Users`、目的選上述 resource；刪除預設的 `Default`（全互通）policy。
 5. **設 DNS 網域**：Settings → Networks → DNS Domain 填 `nb.lan`（定位與限制讀 docs §4〈NetBird 路由與權限〉）。
-6. **轉送主機解析 peer 名稱**：主機預設解析不到 `*.nb.lan`（原因與範圍讀 docs §4〈NetBird 路由與權限〉）。取 routing peer 的 NetBird IP（`netbird status` 的 `NetBird IP`，不含遮罩），在主機先確認該 IP 有回答 peer 名稱（`dig +short @<routing peer 的 NetBird IP> <任一 peer 名稱>.nb.lan` 回其 NetBird IP；未回傳預期的 NetBird IP 時，先勿套用），再建 drop-in 並重啟 resolved（主機 DNS 短暫中斷）：
+6. **轉送主機解析 peer 名稱**：主機預設解析不到 `*.nb.lan`（原因與範圍讀 docs §4〈NetBird 路由與權限〉）。取 routing peer 的 NetBird IP（`netbird status` 的 `NetBird IP`，不含遮罩），在主機先確認該 IP 有回答 peer 名稱（`dig +short @<routing peer 的 NetBird IP> <任一 peer 名稱>.nb.lan` 回其 NetBird IP；未回傳預期的 NetBird IP 時，先勿套用），再建立 `netbird-dns` 單元：
 
    ```bash
-   sudo mkdir -p /etc/systemd/resolved.conf.d
-   printf '[Resolve]\nDNS=<routing peer 的 NetBird IP>\nDomains=~nb.lan\n' | sudo tee /etc/systemd/resolved.conf.d/netbird.conf
-   sudo systemctl restart systemd-resolved
+   sudo tee /etc/systemd/system/netbird-dns.service >/dev/null <<'EOF'
+   # 只把 *.nb.lan 的查詢交給 NetBird DNS，其他名稱走主機一般 DNS。
+   # 不可改用 resolved 全域 DNS= 指向 NetBird：兩者會互相轉送，形成查詢迴圈。
+
+   [Unit]
+   Description=Route only nb.lan queries to NetBird DNS
+   # 綁定 NetBird 網卡：wt0 消失時一併停止
+   BindsTo=sys-subsystem-net-devices-wt0.device
+   # 等網卡與 resolved 就緒後才套用
+   After=sys-subsystem-net-devices-wt0.device systemd-resolved.service
+   # resolved 重啟時跟著重新套用
+   PartOf=systemd-resolved.service
+
+   [Service]
+   # 執行完即結束；保持 active 狀態，才能跟著網卡與 resolved 停止或重啟
+   Type=oneshot
+   RemainAfterExit=yes
+   # 本機的 NetBird IP；重新註冊後若有變動，須改這裡
+   ExecStart=/usr/bin/resolvectl dns wt0 <routing peer 的 NetBird IP>
+   # ~ 表示只用來決定查詢送往哪裡，不當作搜尋網域
+   ExecStart=/usr/bin/resolvectl domain wt0 ~nb.lan
+   # 其他名稱不送往 NetBird，避免迴圈
+   ExecStart=/usr/bin/resolvectl default-route wt0 false
+
+   [Install]
+   # wt0 出現時自動啟動（含開機與 NetBird 重建網卡）
+   WantedBy=sys-subsystem-net-devices-wt0.device
+   EOF
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now netbird-dns
    ```
 
-   routing peer 的 NetBird IP 變動時（例：重新註冊），須改此檔並重啟 resolved。
-7. **確認**：routing peer 上 `docker compose exec netbird netbird status` 的 `Networks` 列出所有網段；任一 client `netbird status` 的 FQDN 為 `*.nb.lan`（舊 client 未更新時重連）；轉送主機上 `resolvectl query <任一 peer 名稱>.nb.lan` 與容器內 `getent hosts <任一 peer 名稱>.nb.lan` 皆解析到其 NetBird IP。容器解析不到時看其 `/etc/resolv.conf` 註解的 `ExtServers`：不是 `host(127.0.0.53)` 表示不經主機 resolved，該服務自行以 `extra_hosts` 或 `dns` 處理。
+   - 🚫 不在 `/etc/systemd/resolved.conf` 或其 drop-in 把 NetBird IP 設為全域 `DNS=`，會造成查詢迴圈。主機已有這種設定（例：`/etc/systemd/resolved.conf.d/netbird.conf`）時，在 `enable` 前移除並執行 `sudo systemctl restart systemd-resolved`；重啟同時會中止進行中的迴圈。
+   - routing peer 的 NetBird IP 變動時（例：重新註冊），改單元內的 IP，再執行 `sudo systemctl daemon-reload && sudo systemctl restart netbird-dns`。
+7. **確認**：
+   - **網段與 FQDN**：routing peer 上 `docker compose exec netbird netbird status` 的 `Networks` 列出所有網段；任一 client `netbird status` 的 FQDN 為 `*.nb.lan`（舊 client 未更新時重連）。
+   - **主機 DNS**：轉送主機上 `resolvectl status wt0` 的 `DNS Domain` 為 `~nb.lan`、`Protocols` 含 `-DefaultRoute`，且 `resolvectl status` 的 `Global` 沒有 NetBird IP；主機重開機或 routing peer 重建後再確認一次。
+   - **名稱解析**：轉送主機上 `resolvectl query <任一 peer 名稱>.nb.lan` 與容器內 `getent hosts <任一 peer 名稱>.nb.lan` 皆解析到其 NetBird IP。容器解析不到時看其 `/etc/resolv.conf` 註解的 `ExtServers`：不是 `host(127.0.0.53)` 表示不經主機 resolved（例：Docker 預設 `bridge` 網路），改接自訂網路，或自行以 `extra_hosts`、`dns` 處理。
 
 之後增減網段只要在同一 Network 加刪 resource，設定會即時推送，不必重啟容器。
 
